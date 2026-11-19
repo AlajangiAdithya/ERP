@@ -9,7 +9,7 @@ const { poDocumentUpload, goodsArrivedUpload, publicUrlFor, UPLOAD_ROOT } = requ
 const {
   generateSequentialNumber, generateMirNumber, generateProductSku,
   normalizeMaterialType, paginate, applyDateFilter, isUniqueViolation,
-  DEPT_BY_ROLE, computeTax, parsePoNumber, buildPoNumber, poNumberLabel,
+  DEPT_BY_ROLE, computeTax, parsePoNumber, buildPoNumber, normalisePoCount, PO_COUNT_MAX_DIGITS, poNumberLabel,
   getFinancialYear, isValidFinancialYear, nextPoCountForFy,
 } = require('../utils/helpers');
 const { cancelLeftoverPRItems } = require('../utils/prClosure');
@@ -2107,10 +2107,36 @@ router.put('/:id/po-creation-delay-remark', authenticate, authorize('PURCHASE_OF
 // Assigning is one-way: once a number exists this route refuses, and corrections
 // go through the re-numbering route below, which carries the change into every
 // downstream copy of the number.
+// The count is kept as the digit string Purchase typed - any length, leading
+// zeros preserved - because it is copied off their register verbatim.
+const poCountSchema = z
+  .union([z.string(), z.number()])
+  .transform((v) => normalisePoCount(v))
+  .refine((v) => v !== null, {
+    message: `PO number must be digits only (1-${PO_COUNT_MAX_DIGITS} digits) and not all zeros`,
+  });
+
 const assignNumberSchema = z.object({
   fy: z.string().trim().optional(),
-  count: z.coerce.number().int().min(1, 'Number must be at least 1').max(999999, 'Number is too large'),
+  count: poCountSchema,
 });
+
+// Another order in the same FY whose count is the same number, even if written
+// with different leading zeros ("045" vs "45") - those would read as duplicates
+// in the register, so they are refused like an exact clash.
+const stripZeros = (s) => String(s).replace(/^0+/, '');
+const findPoNumberClash = async (fy, count, excludeId) => {
+  const prefix = `RAPS/PO/${fy}/`;
+  const rows = await prisma.purchaseOrder.findMany({
+    where: { orderNumber: { startsWith: prefix }, ...(excludeId ? { id: { not: excludeId } } : {}) },
+    select: { id: true, orderNumber: true, customName: true, supplierName: true },
+  });
+  const want = stripZeros(count);
+  return rows.find((r) => {
+    const tail = r.orderNumber.slice(prefix.length);
+    return /^\d+$/.test(tail) && stripZeros(tail) === want;
+  }) || null;
+};
 
 router.patch('/:id/assign-number', authenticate, authorizePoNumberAssign, async (req, res) => {
   try {
@@ -2139,13 +2165,10 @@ router.patch('/:id/assign-number', authenticate, authorizePoNumberAssign, async 
     }
 
     const orderNumber = buildPoNumber(fy, count);
-    const clash = await prisma.purchaseOrder.findFirst({
-      where: { orderNumber },
-      select: { id: true, customName: true, supplierName: true },
-    });
+    const clash = await findPoNumberClash(fy, count, null);
     if (clash) {
       return res.status(409).json({
-        error: `${orderNumber} is already used by another purchase order ("${clash.customName}" - ${clash.supplierName}). Pick a different number.`,
+        error: `${clash.orderNumber} is already used by another purchase order ("${clash.customName}" - ${clash.supplierName}). Pick a different number.`,
       });
     }
 
@@ -2243,7 +2266,7 @@ router.patch('/:id/assign-number', authenticate, authorizePoNumberAssign, async 
 // the source of truth and physical labels are re-printed as needed.
 
 const renumberSchema = z.object({
-  count: z.coerce.number().int().min(1, 'Number must be at least 1').max(999999, 'Number is too large'),
+  count: poCountSchema,
   reason: z.string().trim().min(1, 'Reason is required').max(500),
 });
 
@@ -2294,13 +2317,10 @@ router.patch('/:id/order-number', authenticate, authorizePoNumberEdit, async (re
     }
 
     const newNumber = buildPoNumber(parsed.fy, count);
-    const clash = await prisma.purchaseOrder.findFirst({
-      where: { orderNumber: newNumber, id: { not: order.id } },
-      select: { id: true, customName: true },
-    });
+    const clash = await findPoNumberClash(parsed.fy, count, order.id);
     if (clash) {
       return res.status(409).json({
-        error: `${newNumber} is already used by another purchase order ("${clash.customName}"). Pick a different number.`,
+        error: `${clash.orderNumber} is already used by another purchase order ("${clash.customName}"). Pick a different number.`,
       });
     }
 

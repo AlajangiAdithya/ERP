@@ -16,6 +16,7 @@ import Input from '../components/ui/Input';
 import { formatDateTime } from '../utils/formatters';
 import {
   canAssignPoNumber, canEditPoNumber, currentFinancialYear, parsePoNumber,
+  isValidPoCount, PO_COUNT_MAX_DIGITS,
   PO_NUMBER_PENDING_LABEL, PO_NUMBER_FILL_LABEL, poNumberLabel,
 } from '../utils/roles';
 import { slaRemarkState } from '../utils/sla';
@@ -836,8 +837,8 @@ function AssignPoNumberForm({ order, onCancel, onDone }) {
   }, [fy, fyValid]);
 
   const trimmedCount = count.trim();
-  const countValid = /^\d+$/.test(trimmedCount) && Number(trimmedCount) >= 1;
-  const preview = fyValid && countValid ? `RAPS/PO/${fy.trim()}/${Number(trimmedCount)}` : null;
+  const countValid = isValidPoCount(trimmedCount);
+  const preview = fyValid && countValid ? `RAPS/PO/${fy.trim()}/${trimmedCount}` : null;
   const canSubmit = fyValid && countValid && !saving;
 
   const submit = async () => {
@@ -846,7 +847,7 @@ function AssignPoNumberForm({ order, onCancel, onDone }) {
     try {
       const { data } = await api.patch(`/purchase-orders/${order.id}/assign-number`, {
         fy: fy.trim(),
-        count: Number(trimmedCount),
+        count: trimmedCount,
       });
       onDone(data);
     } catch (err) {
@@ -911,9 +912,9 @@ function AssignPoNumberForm({ order, onCancel, onDone }) {
               value={count}
               onChange={(e) => setCount(e.target.value.replace(/[^\d]/g, ''))}
               onKeyDown={(e) => { if (e.key === 'Enter' && canSubmit) submit(); }}
-              maxLength={6}
+              maxLength={PO_COUNT_MAX_DIGITS}
               autoFocus
-              className="w-28 px-3.5 py-2 bg-white border border-navy-200 rounded-r-lg text-sm font-mono text-navy-800 focus:outline-none focus:ring-2 focus:ring-blue-500/25 focus:border-blue-600"
+              className="w-40 px-3.5 py-2 bg-white border border-navy-200 rounded-r-lg text-sm font-mono text-navy-800 focus:outline-none focus:ring-2 focus:ring-blue-500/25 focus:border-blue-600"
             />
           </div>
           <p className="mt-1 text-xs text-gray-500">
@@ -963,15 +964,15 @@ function AssignPoNumberForm({ order, onCancel, onDone }) {
 // "Number history" panel - past renames must stay visible.
 function RenumberPoForm({ order, onCancel, onDone }) {
   const parsed = parsePoNumber(order.orderNumber);
-  const [count, setCount] = useState(parsed ? String(parsed.count) : '');
+  const [count, setCount] = useState(parsed ? parsed.count : '');
   const [reason, setReason] = useState('');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
 
   const trimmed = count.trim();
-  const isNumeric = /^\d+$/.test(trimmed) && Number(trimmed) >= 1;
-  const preview = parsed && isNumeric ? `${parsed.prefix}${Number(trimmed)}` : null;
-  const unchanged = parsed && isNumeric && Number(trimmed) === parsed.count;
+  const isNumeric = isValidPoCount(trimmed);
+  const preview = parsed && isNumeric ? `${parsed.prefix}${trimmed}` : null;
+  const unchanged = parsed && isNumeric && trimmed === parsed.count;
   const canSubmit = !!parsed && isNumeric && !unchanged && reason.trim().length >= 12 && !saving;
 
   const submit = async () => {
@@ -979,7 +980,7 @@ function RenumberPoForm({ order, onCancel, onDone }) {
     setError('');
     try {
       const { data } = await api.patch(`/purchase-orders/${order.id}/order-number`, {
-        count: Number(trimmed),
+        count: trimmed,
         reason: reason.trim(),
       });
       onDone(data);
@@ -1035,9 +1036,9 @@ function RenumberPoForm({ order, onCancel, onDone }) {
               inputMode="numeric"
               value={count}
               onChange={(e) => setCount(e.target.value.replace(/[^\d]/g, ''))}
-              maxLength={6}
+              maxLength={PO_COUNT_MAX_DIGITS}
               autoFocus
-              className="w-28 px-3.5 py-2 bg-white border border-navy-200 rounded-r-lg text-sm font-mono text-navy-800 focus:outline-none focus:ring-2 focus:ring-blue-500/25 focus:border-blue-600"
+              className="w-40 px-3.5 py-2 bg-white border border-navy-200 rounded-r-lg text-sm font-mono text-navy-800 focus:outline-none focus:ring-2 focus:ring-blue-500/25 focus:border-blue-600"
             />
           </div>
         </div>

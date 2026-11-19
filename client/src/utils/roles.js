@@ -126,12 +126,20 @@ export function canEditPoNumber(user) {
   return PO_NUMBER_EDIT_ROLES.includes(user.role) && poNumberEditWindowOpen();
 }
 
-// "RAPS/PO/26-27/101" → { prefix: 'RAPS/PO/26-27/', fy: '26-27', count: 101 }.
+// "RAPS/PO/26-27/0101" → { prefix: 'RAPS/PO/26-27/', fy: '26-27', count: '0101' }.
+// count is the digit string as written (any length, leading zeros kept).
 // null for legacy / hand-entered numbers, which can't be renumbered. Mirror of
 // parsePoNumber in server/src/utils/helpers.js.
 export function parsePoNumber(value) {
   const m = /^RAPS\/PO\/(\d{2}-\d{2})\/(\d+)$/.exec(String(value || '').trim());
   if (!m) return null;
-  return { prefix: `RAPS/PO/${m[1]}/`, fy: m[1], count: parseInt(m[2], 10) };
+  return { prefix: `RAPS/PO/${m[1]}/`, fy: m[1], count: m[2] };
+}
+
+// Mirror of normalisePoCount / PO_COUNT_MAX_DIGITS in server/src/utils/helpers.js.
+export const PO_COUNT_MAX_DIGITS = 12;
+export function isValidPoCount(value) {
+  const s = String(value ?? '').trim();
+  return /^\d+$/.test(s) && s.length <= PO_COUNT_MAX_DIGITS && !/^0+$/.test(s);
 }
 // ════════════════ END TEMPORARY FEATURE - PO RE-NUMBERING ═══════════════════

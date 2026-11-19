@@ -152,20 +152,33 @@ const generateSequentialNumber = async (prisma, kind, date = new Date()) => {
 };
 
 // ──── PO number parsing ────
-// Splits "RAPS/PO/26-27/101" into { prefix: 'RAPS/PO/26-27/', fy: '26-27', count: 101 }.
-// Returns null for anything that isn't in that exact shape (legacy numbers), so
-// callers can refuse to renumber what they can't safely rebuild.
+// Splits "RAPS/PO/26-27/0101" into { prefix: 'RAPS/PO/26-27/', fy: '26-27', count: '0101' }.
+// `count` is the digit string exactly as written - Purchase copy it off their own
+// register, so any length and any leading zeros are kept. Returns null for
+// anything that isn't in that shape (legacy numbers), so callers can refuse to
+// renumber what they can't safely rebuild.
 const PO_NUMBER_RE = /^RAPS\/PO\/(\d{2}-\d{2})\/(\d+)$/;
 
 const parsePoNumber = (value) => {
   const m = PO_NUMBER_RE.exec(String(value || '').trim());
   if (!m) return null;
-  return { prefix: `RAPS/PO/${m[1]}/`, fy: m[1], count: parseInt(m[2], 10) };
+  return { prefix: `RAPS/PO/${m[1]}/`, fy: m[1], count: m[2] };
 };
 
-// Rebuilds a PO number from its FY and a running count. Plain number, no
-// zero-padding - the same shape every other document number uses.
+// Rebuilds a PO number from its FY and a running count, using the count exactly
+// as typed (no padding, no stripping).
 const buildPoNumber = (fy, count) => `RAPS/PO/${fy}/${count}`;
+
+// Accepts the count as typed: digits only, any length (capped generously), not
+// all zeros. Leading zeros are preserved.
+const PO_COUNT_MAX_DIGITS = 12;
+const normalisePoCount = (raw) => {
+  const s = String(raw ?? '').trim();
+  if (!/^\d+$/.test(s)) return null;
+  if (s.length > PO_COUNT_MAX_DIGITS) return null;
+  if (/^0+$/.test(s)) return null;
+  return s;
+};
 
 // What an order with no number yet reads as, everywhere it is printed or
 // exported. Purchase asked for the placeholder they use in their own register
@@ -451,6 +464,8 @@ module.exports = {
   generateFimProductSku,
   parsePoNumber,
   buildPoNumber,
+  normalisePoCount,
+  PO_COUNT_MAX_DIGITS,
   PO_NUMBER_PENDING_LABEL,
   poNumberLabel,
   isValidFinancialYear,
