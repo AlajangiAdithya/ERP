@@ -4,6 +4,7 @@ import {
   Send, ShieldCheck, Calculator, Stamp, XCircle, Clock, AlertCircle, LayoutList,
   DoorOpen, FileText, Upload, FileDown, ClipboardList, Briefcase,
   GitBranch, ArrowRight, ArrowDown, User, Workflow, Eye, Filter, Pencil, PackageSearch,
+  Search, Building2,
 } from 'lucide-react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import FimStatusRegister from '../components/fim/FimStatusRegister';
@@ -85,7 +86,14 @@ const statusTone = (s) => TONE_BY_COLOR[STATUS_META[s]?.color] || 'gray';
 const KIND_META = {
   LOCAL_JOB: { color: 'purple', label: 'Local Job' },
   OUTSIDE:   { color: 'blue',   label: 'Outside' },
+  // Not a stored kind - FIM returns are kind=null outward passes whose lines
+  // point back at an inward FIM line. Only used for the create-modal button.
+  FIM:       { color: 'orange', label: 'FIM Return' },
 };
+
+// An outward pass whose lines link back to inward FIM = a FIM return. New ones
+// are OUTSIDE-kind Delivery Challans; older ones were kind=null.
+const isFimReturn = (g) => (g.items || []).some((it) => it.sourceInwardGatePassItemId);
 
 const PASS_TYPE_LABEL = {
   RETURNABLE: 'Returnable',
@@ -186,6 +194,11 @@ function availableActions(g, role) {
     (g.status === 'PENDING_RETURN' && isOutside && isReturnable)
   )) acts.push('stores-ack');
 
+  // Legacy kind=null passes (older FIM returns) still finish on the old rails:
+  // Accounts approves, then Stores closes once the material has gone.
+  if (!isV2 && g.status === 'PENDING_ACCOUNTS' && (role === 'ACCOUNTING' || role === 'FINANCE' || isAdmin)) acts.push('legacy-accounts');
+  if (!isV2 && ['APPROVED', 'OPEN', 'RETURNED'].includes(g.status) && (role === 'STORE_MANAGER' || isAdmin)) acts.push('legacy-close');
+
   const stageRole = {
     PENDING_STORE: ['STORE_MANAGER', 'ADMIN'],
     PENDING_ACCOUNTS: ['ACCOUNTING', 'FINANCE', 'ADMIN'],
@@ -204,6 +217,8 @@ const ACTION_DEFS = {
   'logistics':       { title: 'Logistics - Dispatch',short: 'Vehicle',  tone: 'blue',  Icon: Truck },
   'arrival-ack':     { title: 'Acknowledge Arrival', short: 'Arrival',  tone: 'blue',  Icon: Stamp },
   'stores-ack':      { title: 'Close Gate Pass',     short: 'Close',    tone: 'green', Icon: CheckCircle2 },
+  'legacy-accounts': { title: 'Accounts Approval',   short: 'Approve',  tone: 'amber', Icon: Calculator },
+  'legacy-close':    { title: 'Close Gate Pass',     short: 'Close',    tone: 'green', Icon: CheckCircle2 },
 };
 
 export default function GatePass() {
@@ -222,8 +237,8 @@ export default function GatePass() {
   // matching the same query on Material Inward.
   const [view, setView] = useState(() => (searchParams.get('tab') === 'fim-status' ? FIM_VIEW : 'OUTSIDE'));
   const isFimView = view === FIM_VIEW;
-  // A new gate pass is always Outward or Local Job - FIM Status is not a kind.
-  const createKind = isFimView ? 'OUTSIDE' : view;
+  // Creating from the FIM Status tab opens straight on the FIM return picker.
+  const createKind = isFimView ? 'FIM' : view;
   const [activeTab, setActiveTab] = useState(DEFAULT_TAB_BY_ROLE[role] || 'PENDING_STORE');
   const [gatePasses, setGatePasses] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -467,9 +482,11 @@ function GatePassSheet({ rows, view, role, canEdit, onView, onEdit, onAction }) 
                       <div className="text-[10px] text-gray-500">{g.createdBy.unit.name}</div>
                     )}
                     <div className="mt-1 flex items-center gap-1 flex-wrap">
-                      {g.kind
-                        ? <Pill tone={g.kind === 'LOCAL_JOB' ? 'purple' : 'blue'}>{KIND_META[g.kind]?.label}</Pill>
-                        : <Pill tone="gray">Legacy / FIM</Pill>}
+                      {isFimReturn(g)
+                        ? <Pill tone="amber">FIM Return</Pill>
+                        : g.kind
+                          ? <Pill tone={g.kind === 'LOCAL_JOB' ? 'purple' : 'blue'}>{KIND_META[g.kind]?.label}</Pill>
+                          : <Pill tone="gray">Legacy</Pill>}
                       <ReturnDueBadge info={due} compact />
                     </div>
                   </Td>
@@ -532,7 +549,7 @@ function GatePassSheet({ rows, view, role, canEdit, onView, onEdit, onAction }) 
                           className="!px-2 !py-1 !text-[10px]"
                         />
                         <IconBtn title="View details" onClick={() => onView(g)}><Eye size={13} /></IconBtn>
-                        {canEdit && g.status === 'PENDING_STORE' && (
+                        {canEdit && !isFimReturn(g) && g.status === 'PENDING_STORE' && (
                           <IconBtn title="Edit gate pass" onClick={() => onEdit(g)}><Pencil size={13} /></IconBtn>
                         )}
                         {acts.includes('reject') && (
@@ -631,6 +648,21 @@ const IconBtn = ({ title, danger, onClick, children }) => (
 // Action popup - launched from a row button. Renders just the focused box for
 // the chosen workflow step; reuses the same step components as before.
 // ────────────────────────────────────────────────────────────────────
+function LegacyStepBox({ busy, note, remarkLabel, buttonLabel, onSubmit }) {
+  const [remark, setRemark] = useState('');
+  return (
+    <div className="space-y-3">
+      <p className="text-xs text-gray-600">{note}</p>
+      <Textarea label={remarkLabel} value={remark} onChange={(e) => setRemark(e.target.value)} rows={2} />
+      <div className="flex justify-end">
+        <Button disabled={busy} onClick={() => onSubmit(remark.trim())}>
+          <CheckCircle2 size={14} /> {busy ? 'Saving…' : buttonLabel}
+        </Button>
+      </div>
+    </div>
+  );
+}
+
 function ActionModal({ gatePass, type, onClose, onDone }) {
   const [g, setG] = useState(gatePass);
   const [busy, setBusy] = useState(false);
@@ -674,6 +706,24 @@ function ActionModal({ gatePass, type, onClose, onDone }) {
         {type === 'stores-ack' && (
           <StoresAckBox g={g} busy={busy} onSubmit={(b) => act(`/gatepasses/${g.id}/stores-ack`, b)} />
         )}
+        {type === 'legacy-accounts' && (
+          <LegacyStepBox
+            busy={busy}
+            note="Older-format gate pass. Approving releases it; Stores closes it once the material has left."
+            remarkLabel="Delay remark (required if past 48 hours)"
+            buttonLabel="Approve"
+            onSubmit={(remark) => act(`/gatepasses/${g.id}/accounts-approve`, { accountsDelayRemark: remark || undefined })}
+          />
+        )}
+        {type === 'legacy-close' && (
+          <LegacyStepBox
+            busy={busy}
+            note="Older-format gate pass. Close it once the material has gone out / come back."
+            remarkLabel="Closing remark (optional)"
+            buttonLabel="Close Gate Pass"
+            onSubmit={(remark) => act(`/gatepasses/${g.id}/close`, remark ? { remarks: remark } : {})}
+          />
+        )}
         {type === 'reject' && (
           <div className="p-3 bg-red-50 border border-red-200 rounded space-y-2">
             <Textarea label="Rejection reason *" value={rejectReason} onChange={(e) => setRejectReason(e.target.value)} rows={3} />
@@ -695,7 +745,11 @@ function CreateGatePassModal({ defaultKind = 'LOCAL_JOB', initialData = null, ed
   const isEdit = !!editId;
   const { user } = useAuth();
   const [workOrders, setWorkOrders] = useState([]);
-  const [kind, setKind] = useState(initialData?.kind ?? (defaultKind === 'OUTSIDE' ? 'OUTSIDE' : 'LOCAL_JOB'));
+  const [kind, setKind] = useState(
+    initialData?.kind ?? (['OUTSIDE', 'FIM'].includes(defaultKind) ? defaultKind : 'LOCAL_JOB')
+  );
+  const isFimKind = kind === 'FIM';
+  const [fimPicked, setFimPicked] = useState([]); // ProductBatch ids
   const [passNumber, setPassNumber] = useState(initialData?.passNumber ?? '');
   const [siteName, setSiteName] = useState(initialData?.siteName ?? '');
   const [jobWorkNo, setJobWorkNo] = useState(initialData?.jobWorkNo ?? '');
@@ -726,6 +780,7 @@ function CreateGatePassModal({ defaultKind = 'LOCAL_JOB', initialData = null, ed
   // a Local Job. Everyone else's pass still queues for Store Incharge approval.
   const isStores = user?.role === 'STORE_MANAGER';
   const directNextDesk = kind === 'OUTSIDE' ? 'Accounts for the invoice / DC' : 'Logistics for dispatch';
+  const kindOptions = isEdit ? [kind] : ['LOCAL_JOB', 'OUTSIDE', 'FIM'];
 
   // All live work orders (any unit) so each dispatched line can be tagged to the
   // WO it goes out / to machining against.
@@ -743,7 +798,25 @@ function CreateGatePassModal({ defaultKind = 'LOCAL_JOB', initialData = null, ed
   const addItem = () => setItems([...items, blankItem()]);
   const removeItem = (idx) => setItems(items.length === 1 ? items : items.filter((_, i) => i !== idx));
 
+  const submitFim = async () => {
+    setError('');
+    if (!fimPicked.length) return setError('Tick at least one FIM line to send back');
+    setSaving(true);
+    try {
+      await api.post('/gatepasses/fim-send-out', {
+        batchIds: fimPicked,
+        siteName: siteName.trim() || undefined,
+        remarks: remarks.trim() || undefined,
+      });
+      onCreated();
+    } catch (err) {
+      setError(err.response?.data?.error || 'Failed to raise the FIM return gate pass');
+    }
+    setSaving(false);
+  };
+
   const submit = async () => {
+    if (isFimKind) return submitFim();
     setError('');
     // Number is auto-generated per unit on the server - no manual entry needed.
     if (items.some(i => !i.description.trim())) return setError('Each item needs a name/description');
@@ -801,7 +874,7 @@ function CreateGatePassModal({ defaultKind = 'LOCAL_JOB', initialData = null, ed
         <div>
           <p className="text-xs font-medium text-gray-700 mb-2">Gate Pass Type</p>
           <div className="flex gap-2">
-            {['LOCAL_JOB', 'OUTSIDE'].map((k) => (
+            {kindOptions.map((k) => (
               <button
                 key={k}
                 type="button"
@@ -819,7 +892,9 @@ function CreateGatePassModal({ defaultKind = 'LOCAL_JOB', initialData = null, ed
           <p className="text-xs text-gray-500 mt-2">
             {kind === 'LOCAL_JOB'
               ? 'Local Job: material/work going to a vendor - returns to stores when work is done.'
-              : 'Outside: material being delivered to another RAPS office - Logistics confirms arrival.'}
+              : kind === 'FIM'
+                ? 'FIM Return: send customer Free Issue Material back to its customer. Pick the FIM lines below - only the ones you can send out are listed.'
+                : 'Outside: material being delivered to another RAPS office - Logistics confirms arrival.'}
           </p>
         </div>
 
@@ -850,144 +925,386 @@ function CreateGatePassModal({ defaultKind = 'LOCAL_JOB', initialData = null, ed
           )}
         </div>
 
-        <p className="text-xs text-gray-500">
-          Enter the Gate Pass No. above; the Date is set automatically. Pass details and Transport are filled by Logistics on dispatch / acknowledgement.{' '}
-          {isStores
-            ? `You are raising this as Stores, so there is no separate Store Incharge approval - on save it is released straight to ${directNextDesk}.`
-            : 'The Store Incharge will approve first, then Logistics assigns the vehicle.'}
-        </p>
-
-        <div>
-          <div className="flex items-center justify-between mb-3">
-            <h4 className="font-medium text-gray-800">Components (RAMS/GPR/01)</h4>
-            <Button variant="secondary" size="sm" onClick={addItem}><Plus size={14} /> Add row</Button>
-          </div>
-
-          <div className="border border-gray-200 rounded-md overflow-x-auto">
-            <table className="w-full text-sm" style={{ minWidth: 1240 }}>
-              <colgroup>
-                <col style={{ width: '36px' }} />
-                <col style={{ width: '200px' }} />
-                <col style={{ width: '80px' }} />
-                <col style={{ width: '80px' }} />
-                <col style={{ width: '200px' }} />
-                <col style={{ width: '160px' }} />
-                <col style={{ width: '160px' }} />
-                <col style={{ width: '150px' }} />
-                <col style={{ width: '140px' }} />
-                <col style={{ width: '180px' }} />
-                <col style={{ width: '40px' }} />
-              </colgroup>
-              <thead className="bg-gray-50 text-gray-600 border-b border-gray-200">
-                <tr className="text-left">
-                  <th className="px-3 py-2.5 text-center font-medium">#</th>
-                  <th className="px-3 py-2.5 font-medium">Name of component</th>
-                  <th className="px-3 py-2.5 text-center font-medium">Qty</th>
-                  <th className="px-3 py-2.5 text-center font-medium">UOM</th>
-                  <th className="px-3 py-2.5 font-medium">Work Order</th>
-                  <th className="px-3 py-2.5 font-medium">Dispatched to</th>
-                  <th className="px-3 py-2.5 font-medium">Purpose</th>
-                  <th className="px-3 py-2.5 font-medium">Probable return</th>
-                  <th className="px-3 py-2.5 font-medium">Pass type</th>
-                  <th className="px-3 py-2.5 font-medium">Remarks / Contact</th>
-                  <th className="px-2 py-2.5"></th>
-                </tr>
-              </thead>
-              <tbody>
-                {items.map((it, idx) => (
-                  <tr key={idx} className="border-t border-gray-100 align-top">
-                    <td className="px-3 py-2 text-center text-gray-500">{idx + 1}</td>
-                    <td className="px-2 py-2">
-                      <input className={cellInput}
-                        value={it.description} onChange={e => updateItem(idx, 'description', e.target.value)} />
-                    </td>
-                    <td className="px-2 py-2">
-                      <input type="number" min="0" step="any" className={`${cellInput} text-right`}
-                        value={it.quantity} onChange={e => updateItem(idx, 'quantity', e.target.value)} />
-                    </td>
-                    <td className="px-2 py-2">
-                      <select className={`${cellInput} text-center`}
-                        value={it.unit} onChange={e => updateItem(idx, 'unit', e.target.value)}>
-                        {UOM_OPTIONS.map((u) => <option key={u} value={u}>{u}</option>)}
-                      </select>
-                    </td>
-                    <td className="px-2 py-2">
-                      <WorkOrderPicker
-                        workOrders={workOrders}
-                        value={it.workOrderId}
-                        onChange={(v) => updateItem(idx, 'workOrderId', v)}
-                        className={`${cellInput} flex items-center gap-2 bg-white text-left`}
-                      />
-                    </td>
-                    <td className="px-2 py-2">
-                      <input className={cellInput}
-                        value={it.dispatchedTo} onChange={e => updateItem(idx, 'dispatchedTo', e.target.value)} />
-                    </td>
-                    <td className="px-2 py-2">
-                      <input className={cellInput}
-                        value={it.itemPurpose} onChange={e => updateItem(idx, 'itemPurpose', e.target.value)} />
-                    </td>
-                    <td className="px-2 py-2">
-                      {it.itemPassType === 'RETURNABLE' ? (
-                        <input type="date" className={cellInput}
-                          value={it.probableReturnDate} onChange={e => updateItem(idx, 'probableReturnDate', e.target.value)} />
-                      ) : (
-                        <span className="text-xs text-gray-400 italic">N/A - delivery item</span>
-                      )}
-                    </td>
-                    <td className="px-2 py-2">
-                      <select className={cellInput}
-                        value={it.itemPassType} onChange={e => {
-                          const v = e.target.value;
-                          // Set the type and clear any return date for delivery/
-                          // non-returnable items - one atomic update (avoids stale state).
-                          setItems(prev => prev.map((row, i) => i === idx
-                            ? { ...row, itemPassType: v, probableReturnDate: v === 'RETURNABLE' ? row.probableReturnDate : '' }
-                            : row));
-                        }}>
-                        <option value="RETURNABLE">Returnable</option>
-                        <option value="NON_RETURNABLE">Non-Returnable</option>
-                        <option value="DELIVERY_CHALLAN">Delivery Challan</option>
-                        <option value="INVOICE">Invoice</option>
-                      </select>
-                    </td>
-                    <td className="px-2 py-2">
-                      <input className={cellInput}
-                        value={it.contactPersonDetails} onChange={e => updateItem(idx, 'contactPersonDetails', e.target.value)} />
-                    </td>
-                    <td className="px-2 py-2 text-center">
-                      <button onClick={() => removeItem(idx)} className="text-red-500 hover:text-red-700 disabled:opacity-30"
-                        disabled={items.length === 1} title="Remove row">
-                        <Trash2 size={14} />
-                      </button>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-
-          <p className="text-xs text-gray-500 mt-2">
-            Pass details are auto-generated by the system. Transport details are added by Logistics along with delivery acknowledgement. Remarks can be added by anyone.
+        {isFimKind ? (
+          <FimReturnPicker user={user} picked={fimPicked} onChange={setFimPicked} />
+        ) : (
+        <>
+          <p className="text-xs text-gray-500">
+            Enter the Gate Pass No. above; the Date is set automatically. Pass details and Transport are filled by Logistics on dispatch / acknowledgement.{' '}
+            {isStores
+              ? `You are raising this as Stores, so there is no separate Store Incharge approval - on save it is released straight to ${directNextDesk}.`
+              : 'The Store Incharge will approve first, then Logistics assigns the vehicle.'}
           </p>
-        </div>
+
+          <div>
+            <div className="flex items-center justify-between mb-3">
+              <h4 className="font-medium text-gray-800">Components (RAMS/GPR/01)</h4>
+              <Button variant="secondary" size="sm" onClick={addItem}><Plus size={14} /> Add row</Button>
+            </div>
+
+            <div className="border border-gray-200 rounded-md overflow-x-auto">
+              <table className="w-full text-sm" style={{ minWidth: 1240 }}>
+                <colgroup>
+                  <col style={{ width: '36px' }} />
+                  <col style={{ width: '200px' }} />
+                  <col style={{ width: '80px' }} />
+                  <col style={{ width: '80px' }} />
+                  <col style={{ width: '200px' }} />
+                  <col style={{ width: '160px' }} />
+                  <col style={{ width: '160px' }} />
+                  <col style={{ width: '150px' }} />
+                  <col style={{ width: '140px' }} />
+                  <col style={{ width: '180px' }} />
+                  <col style={{ width: '40px' }} />
+                </colgroup>
+                <thead className="bg-gray-50 text-gray-600 border-b border-gray-200">
+                  <tr className="text-left">
+                    <th className="px-3 py-2.5 text-center font-medium">#</th>
+                    <th className="px-3 py-2.5 font-medium">Name of component</th>
+                    <th className="px-3 py-2.5 text-center font-medium">Qty</th>
+                    <th className="px-3 py-2.5 text-center font-medium">UOM</th>
+                    <th className="px-3 py-2.5 font-medium">Work Order</th>
+                    <th className="px-3 py-2.5 font-medium">Dispatched to</th>
+                    <th className="px-3 py-2.5 font-medium">Purpose</th>
+                    <th className="px-3 py-2.5 font-medium">Probable return</th>
+                    <th className="px-3 py-2.5 font-medium">Pass type</th>
+                    <th className="px-3 py-2.5 font-medium">Remarks / Contact</th>
+                    <th className="px-2 py-2.5"></th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {items.map((it, idx) => (
+                    <tr key={idx} className="border-t border-gray-100 align-top">
+                      <td className="px-3 py-2 text-center text-gray-500">{idx + 1}</td>
+                      <td className="px-2 py-2">
+                        <input className={cellInput}
+                          value={it.description} onChange={e => updateItem(idx, 'description', e.target.value)} />
+                      </td>
+                      <td className="px-2 py-2">
+                        <input type="number" min="0" step="any" className={`${cellInput} text-right`}
+                          value={it.quantity} onChange={e => updateItem(idx, 'quantity', e.target.value)} />
+                      </td>
+                      <td className="px-2 py-2">
+                        <select className={`${cellInput} text-center`}
+                          value={it.unit} onChange={e => updateItem(idx, 'unit', e.target.value)}>
+                          {UOM_OPTIONS.map((u) => <option key={u} value={u}>{u}</option>)}
+                        </select>
+                      </td>
+                      <td className="px-2 py-2">
+                        <WorkOrderPicker
+                          workOrders={workOrders}
+                          value={it.workOrderId}
+                          onChange={(v) => updateItem(idx, 'workOrderId', v)}
+                          className={`${cellInput} flex items-center gap-2 bg-white text-left`}
+                        />
+                      </td>
+                      <td className="px-2 py-2">
+                        <input className={cellInput}
+                          value={it.dispatchedTo} onChange={e => updateItem(idx, 'dispatchedTo', e.target.value)} />
+                      </td>
+                      <td className="px-2 py-2">
+                        <input className={cellInput}
+                          value={it.itemPurpose} onChange={e => updateItem(idx, 'itemPurpose', e.target.value)} />
+                      </td>
+                      <td className="px-2 py-2">
+                        {it.itemPassType === 'RETURNABLE' ? (
+                          <input type="date" className={cellInput}
+                            value={it.probableReturnDate} onChange={e => updateItem(idx, 'probableReturnDate', e.target.value)} />
+                        ) : (
+                          <span className="text-xs text-gray-400 italic">N/A - delivery item</span>
+                        )}
+                      </td>
+                      <td className="px-2 py-2">
+                        <select className={cellInput}
+                          value={it.itemPassType} onChange={e => {
+                            const v = e.target.value;
+                            // Set the type and clear any return date for delivery/
+                            // non-returnable items - one atomic update (avoids stale state).
+                            setItems(prev => prev.map((row, i) => i === idx
+                              ? { ...row, itemPassType: v, probableReturnDate: v === 'RETURNABLE' ? row.probableReturnDate : '' }
+                              : row));
+                          }}>
+                          <option value="RETURNABLE">Returnable</option>
+                          <option value="NON_RETURNABLE">Non-Returnable</option>
+                          <option value="DELIVERY_CHALLAN">Delivery Challan</option>
+                          <option value="INVOICE">Invoice</option>
+                        </select>
+                      </td>
+                      <td className="px-2 py-2">
+                        <input className={cellInput}
+                          value={it.contactPersonDetails} onChange={e => updateItem(idx, 'contactPersonDetails', e.target.value)} />
+                      </td>
+                      <td className="px-2 py-2 text-center">
+                        <button onClick={() => removeItem(idx)} className="text-red-500 hover:text-red-700 disabled:opacity-30"
+                          disabled={items.length === 1} title="Remove row">
+                          <Trash2 size={14} />
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+
+            <p className="text-xs text-gray-500 mt-2">
+              Pass details are auto-generated by the system. Transport details are added by Logistics along with delivery acknowledgement. Remarks can be added by anyone.
+            </p>
+          </div>
+
+        </>
+        )}
 
         <Textarea label="Remarks" value={remarks} onChange={e => setRemarks(e.target.value)} rows={2} />
 
         <div className="flex justify-end gap-2 pt-3 border-t border-gray-200">
           <Button variant="secondary" onClick={onClose} disabled={saving}>Cancel</Button>
-          <Button onClick={submit} disabled={saving}>
+          <Button onClick={submit} disabled={saving || (isFimKind && !fimPicked.length)}>
             <Send size={14} /> {saving
               ? (isEdit ? 'Saving…' : 'Submitting…')
               : isEdit
                 ? 'Save Changes'
-                : isStores
-                  ? (kind === 'OUTSIDE' ? 'Raise & Send to Accounts' : 'Raise & Send to Logistics')
-                  : 'Submit to Stores'}
+                : isFimKind
+                  ? `Raise FIM Return${fimPicked.length ? ` (${fimPicked.length})` : ''} → ${isStores ? 'Accounts' : 'Store Incharge'}`
+                  : isStores
+                    ? (kind === 'OUTSIDE' ? 'Raise & Send to Accounts' : 'Raise & Send to Logistics')
+                    : 'Submit to Stores'}
           </Button>
         </div>
       </div>
     </Modal>
+  );
+}
+
+// What the FIM picker lists for each role - mirrors the server's fimSendableWhere.
+const FIM_SCOPE_NOTE = {
+  ADMIN: 'All returnable FIM accepted by a unit and not yet on a return gate pass.',
+  STORE_MANAGER: 'FIM the holding unit has marked ready to collect. Lines not marked ready yet are waiting on the unit manager. You are Stores, so the pass goes straight to Accounts for the DC.',
+  MANAGER: "FIM accepted by your unit. Raising this pass marks the picked lines ready for Stores to collect.",
+  PLANNING: "Your unit's FIM that the unit manager has marked ready to send out.",
+  QC: "Your unit's FIM that the unit manager has marked ready to send out.",
+};
+
+// Days until a FIM's promised return date (negative = overdue).
+const daysUntil = (d) => {
+  if (!d) return null;
+  const due = new Date(d); due.setHours(0, 0, 0, 0);
+  const today = new Date(); today.setHours(0, 0, 0, 0);
+  return Math.round((due - today) / 86400000);
+};
+
+function ReturnDueChip({ date }) {
+  const n = daysUntil(date);
+  if (n == null) return <span className="text-[11px] text-gray-400">No date</span>;
+  const tone = n < 0 ? 'bg-red-50 text-red-700 ring-red-200'
+    : n <= 7 ? 'bg-amber-50 text-amber-800 ring-amber-200'
+    : 'bg-green-50 text-green-700 ring-green-200';
+  const label = n < 0 ? `${-n}d overdue` : n === 0 ? 'Due today' : `${n}d left`;
+  return (
+    <div className="leading-tight">
+      <div className="text-[11px] text-gray-700">{formatDate(date)}</div>
+      <span className={`mt-0.5 inline-block rounded px-1.5 py-0.5 text-[10px] font-semibold ring-1 ${tone}`}>{label}</span>
+    </div>
+  );
+}
+
+// FIM return picker on "Create Gate Pass": lists only the FIM lines this user
+// can send back right now, grouped by customer. One pass = one customer, so
+// once a line is ticked the other customers' lines lock.
+function FimReturnPicker({ user, picked, onChange }) {
+  const [batches, setBatches] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
+  const [search, setSearch] = useState('');
+
+  useEffect(() => {
+    setLoading(true);
+    api.get('/gatepasses/fim-sendable')
+      .then(({ data }) => setBatches(data?.batches ?? []))
+      .catch((err) => {
+        setBatches([]);
+        setLoadError(err.response?.data?.error || 'Could not load FIM lines');
+      })
+      .finally(() => setLoading(false));
+  }, []);
+
+  const customerOf = (b) => (b.sourceInwardGatePass?.customerName || '').trim() || 'Unknown customer';
+  const pickedSet = useMemo(() => new Set(picked), [picked]);
+  const lockedCustomer = useMemo(() => {
+    const first = batches.find((b) => pickedSet.has(b.id));
+    return first ? customerOf(first) : null;
+  }, [batches, pickedSet]);
+
+  const groups = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    const rows = q
+      ? batches.filter((b) => [
+          b.product?.name, b.product?.materialCode, b.product?.sku,
+          b.sourceInwardGatePass?.fimNumber, b.sourceInwardGatePass?.passNumber,
+          b.sourceInwardGatePass?.customerName, b.sourceInwardGatePass?.customerGatePassNo,
+          b.assignedToUnit?.name,
+        ].some((v) => (v || '').toLowerCase().includes(q)))
+      : batches;
+    const map = new Map();
+    rows.forEach((b) => {
+      const c = customerOf(b);
+      if (!map.has(c)) map.set(c, []);
+      map.get(c).push(b);
+    });
+    return [...map.entries()];
+  }, [batches, search]);
+
+  const toggle = (id) => onChange(pickedSet.has(id) ? picked.filter((x) => x !== id) : [...picked, id]);
+  const toggleGroup = (rows, allOn) => {
+    const ids = rows.map((b) => b.id);
+    onChange(allOn ? picked.filter((x) => !ids.includes(x)) : [...new Set([...picked, ...ids])]);
+  };
+
+  const pickedRows = batches.filter((b) => pickedSet.has(b.id));
+  const totalQty = pickedRows.reduce((sum, b) => sum + (Number(b.quantity) || 0), 0);
+
+  return (
+    <div className="space-y-3">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h4 className="font-medium text-gray-800 flex items-center gap-1.5">
+            <PackageSearch size={16} className="text-navy-600" /> FIM to send back
+          </h4>
+          <p className="text-xs text-gray-500 mt-0.5 max-w-2xl">{FIM_SCOPE_NOTE[user?.role] || 'FIM you can send out.'}</p>
+        </div>
+        <div className="relative">
+          <Search size={14} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-gray-400" />
+          <input
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="Search FIM no., material, customer…"
+            className="w-72 max-w-full pl-8 pr-3 py-1.5 border border-gray-300 rounded text-sm focus:outline-none focus:ring-1 focus:ring-navy-700 focus:border-navy-700"
+          />
+        </div>
+      </div>
+
+      {loading ? (
+        <div className="border border-gray-200 rounded-md py-10 text-center text-sm text-navy-500">Loading your FIM…</div>
+      ) : loadError ? (
+        <div className="p-3 bg-red-50 border border-red-200 text-red-700 text-sm rounded">{loadError}</div>
+      ) : batches.length === 0 ? (
+        <div className="border border-dashed border-gray-300 rounded-md py-10 px-4 text-center">
+          <PackageSearch size={28} className="mx-auto text-navy-300 mb-2" />
+          <p className="text-navy-700 font-semibold text-sm">No FIM waiting to go out</p>
+          <p className="text-navy-500 text-xs mt-1 max-w-md mx-auto">
+            {user?.role === 'STORE_MANAGER'
+              ? 'Nothing has been marked ready by a unit yet. Track every FIM on the FIM Status tab.'
+              : 'Nothing your unit holds can be returned right now - it may not be accepted yet, may be non-returnable, or is already on a return pass.'}
+          </p>
+        </div>
+      ) : groups.length === 0 ? (
+        <div className="border border-gray-200 rounded-md py-8 text-center text-sm text-gray-500">No FIM matches "{search}".</div>
+      ) : (
+        <div className="space-y-3">
+          {groups.map(([customer, rows]) => {
+            const locked = lockedCustomer && lockedCustomer !== customer;
+            const allOn = rows.every((b) => pickedSet.has(b.id));
+            const someOn = rows.some((b) => pickedSet.has(b.id));
+            return (
+              <div key={customer} className={`border rounded-md overflow-hidden transition ${someOn ? 'border-navy-400 ring-1 ring-navy-200' : 'border-gray-200'} ${locked ? 'opacity-50' : ''}`}>
+                <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 bg-gray-50 border-b border-gray-200">
+                  <label className={`flex items-center gap-2 text-sm font-semibold text-navy-800 ${locked ? 'cursor-not-allowed' : 'cursor-pointer'}`}>
+                    <input
+                      type="checkbox"
+                      className="h-4 w-4 accent-navy-700"
+                      checked={allOn}
+                      ref={(el) => { if (el) el.indeterminate = someOn && !allOn; }}
+                      disabled={!!locked}
+                      onChange={() => toggleGroup(rows, allOn)}
+                    />
+                    <Building2 size={14} className="text-navy-500" /> {customer}
+                    <span className="text-xs font-normal text-gray-500">· {rows.length} line{rows.length === 1 ? '' : 's'}</span>
+                  </label>
+                  {locked && <span className="text-[11px] text-gray-500">One customer per gate pass - clear the other pick first</span>}
+                </div>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-sm" style={{ minWidth: 860 }}>
+                    <thead className="text-[11px] uppercase tracking-wide text-gray-500">
+                      <tr className="text-left">
+                        <th className="w-10 px-3 py-2"></th>
+                        <th className="px-3 py-2 font-medium">FIM No.</th>
+                        <th className="px-3 py-2 font-medium">Material</th>
+                        <th className="px-3 py-2 font-medium text-right">Qty</th>
+                        <th className="px-3 py-2 font-medium">With unit</th>
+                        <th className="px-3 py-2 font-medium">Return due</th>
+                        <th className="px-3 py-2 font-medium">Ready</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {rows.map((b) => {
+                        const on = pickedSet.has(b.id);
+                        const gp = b.sourceInwardGatePass || {};
+                        return (
+                          <tr
+                            key={b.id}
+                            onClick={() => !locked && toggle(b.id)}
+                            className={`border-t border-gray-100 ${locked ? 'cursor-not-allowed' : 'cursor-pointer hover:bg-navy-50'} ${on ? 'bg-navy-50/70' : ''}`}>
+                            <td className="px-3 py-2">
+                              <input
+                                type="checkbox"
+                                className="h-4 w-4 accent-navy-700"
+                                checked={on}
+                                disabled={!!locked}
+                                onClick={(e) => e.stopPropagation()}
+                                onChange={() => toggle(b.id)}
+                                aria-label={`Send ${b.product?.name || 'FIM'} back`}
+                              />
+                            </td>
+                            <td className="px-3 py-2">
+                              <div className="font-mono text-[11px] font-semibold text-navy-800">{gp.fimNumber || gp.passNumber}</div>
+                              {gp.customerGatePassNo && <div className="text-[10px] text-gray-500">Cust. GP {gp.customerGatePassNo}</div>}
+                            </td>
+                            <td className="px-3 py-2">
+                              <div className="text-navy-800 font-medium">{b.product?.name}</div>
+                              {(b.product?.materialCode || b.product?.sku) && (
+                                <div className="font-mono text-[10px] text-gray-500">{b.product.materialCode || b.product.sku}</div>
+                              )}
+                            </td>
+                            <td className="px-3 py-2 text-right whitespace-nowrap">
+                              <span className="font-semibold">{b.quantity}</span> <span className="text-gray-500 text-xs">{b.product?.unit || 'pcs'}</span>
+                            </td>
+                            <td className="px-3 py-2 text-gray-700">{b.assignedToUnit?.name || b.assignedToUnit?.code || '-'}</td>
+                            <td className="px-3 py-2"><ReturnDueChip date={b.sourceInwardGatePassItem?.probableReturnDate} /></td>
+                            <td className="px-3 py-2">
+                              {b.readyToSendOutAt ? (
+                                <div className="leading-tight">
+                                  <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-green-700"><CheckCircle2 size={12} /> Ready</span>
+                                  <div className="text-[10px] text-gray-500">{b.readyToSendOutBy?.name ? `${b.readyToSendOutBy.name} · ` : ''}{formatDate(b.readyToSendOutAt)}</div>
+                                </div>
+                              ) : (
+                                <span className="inline-flex items-center gap-1 text-[11px] text-amber-700"><Clock size={12} /> Marked ready on raise</span>
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      {pickedRows.length > 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-md bg-navy-800 text-white px-4 py-2.5 text-sm">
+          <span>
+            <span className="font-semibold">{pickedRows.length}</span> FIM line{pickedRows.length === 1 ? '' : 's'} · qty {totalQty}
+            {' '}→ <span className="font-semibold">{lockedCustomer}</span>
+          </span>
+          <button type="button" onClick={() => onChange([])} className="text-xs underline text-white/80 hover:text-white">Clear</button>
+        </div>
+      )}
+
+      <p className="text-xs text-gray-500">
+        Each line goes out as a Delivery Challan to the customer, linked to its FIM entry. It runs like an Outside pass - Store Incharge → Accounts (DC / invoice) → Stores review → Logistics dispatch → arrival at the customer - and the FIM Status register shows each step and marks the FIM returned when it arrives.
+      </p>
+    </div>
   );
 }
 

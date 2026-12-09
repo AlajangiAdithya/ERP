@@ -25,6 +25,12 @@ const KIND_META = {
   OUTSIDE:   { color: 'blue',   label: 'Outside',   Icon: MapPin },
 };
 
+// A FIM return is an Outside pass whose lines link back to the customer's FIM -
+// tag it so Logistics knows the destination is the customer, not a RAPS office.
+const kindMetaOf = (g) => ((g.items || []).some((it) => it.sourceInwardGatePassItemId)
+  ? { color: 'orange', label: 'FIM Return' }
+  : (KIND_META[g.kind] || { color: 'gray', label: g.kind || '-' }));
+
 export default function Logistics() {
   const { user } = useAuth();
   const [activeTab, setActiveTab] = useState('PENDING_LOGISTICS');
@@ -178,7 +184,7 @@ function DispatchTable({ rows, tab, onOpen }) {
         </thead>
         <tbody className="divide-y divide-gray-100">
           {rows.map((g) => {
-            const kindMeta = KIND_META[g.kind] || { color: 'gray', label: g.kind || '-' };
+            const kindMeta = kindMetaOf(g);
             return (
               <tr key={g.id} className="hover:bg-gray-50">
                 <td className="px-3 py-2 font-mono text-xs">{g.passNumber}</td>
@@ -228,7 +234,7 @@ function DispatchModal({ gatePass: initial, onClose, onAction }) {
 
   const itemCount = g.items?.length || 0;
   const canDispatch = g.status === 'PENDING_LOGISTICS';
-  const kindMeta = KIND_META[g.kind] || { color: 'gray', label: g.kind || '-' };
+  const kindMeta = kindMetaOf(g);
 
   return (
     <Modal isOpen onClose={onClose} title={`Gate Pass ${g.passNumber}`} size="lg">

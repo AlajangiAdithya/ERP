@@ -336,12 +336,22 @@ router.get('/fim-status', authenticate, async (req, res) => {
             id: true, description: true, probableReturnDate: true, itemPassType: true,
             itemPurpose: true, dispatchedTo: true, remarks: true,
             testReports: { orderBy: { createdAt: 'asc' } },
+            // Only live return passes - a REJECTED one frees the FIM to go again.
             outwardLinkedItems: {
+              where: { gatePass: { status: { not: 'REJECTED' } } },
               select: {
                 id: true,
-                gatePass: { select: { id: true, passNumber: true, status: true, date: true, vehicleNo: true, driverName: true, actualReturnDate: true } },
+                gatePass: {
+                  select: {
+                    id: true, passNumber: true, status: true, date: true, kind: true,
+                    vehicleNo: true, driverName: true, actualReturnDate: true, reachedDate: true,
+                    dcNo: true, invoiceNo: true,
+                    assignedVehicle: { select: { regNumber: true, driverName: true } },
+                    assignedDriver: { select: { name: true } },
+                  },
+                },
               },
-              orderBy: { id: 'desc' },
+              orderBy: { gatePass: { createdAt: 'desc' } },
             },
           },
         },
@@ -788,10 +798,12 @@ router.get('/:id', authenticate, async (req, res) => {
             probableReturnDate: true, itemPassType: true,
             testReports: { orderBy: { createdAt: 'asc' } },
             outwardLinkedItems: {
+              where: { gatePass: { status: { not: 'REJECTED' } } },
               select: {
                 id: true, description: true, quantity: true, unit: true,
-                gatePass: { select: { id: true, passNumber: true, date: true, partyName: true } },
+                gatePass: { select: { id: true, passNumber: true, date: true, partyName: true, status: true, actualReturnDate: true } },
               },
+              orderBy: { gatePass: { createdAt: 'desc' } },
             },
           },
         },

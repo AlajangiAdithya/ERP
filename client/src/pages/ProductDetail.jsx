@@ -684,6 +684,11 @@ function FimTab({ product, user, onRefresh }) {
                         {lo.gatePass?.partyName && (
                           <span className="text-gray-500"> → {lo.gatePass.partyName}</span>
                         )}
+                        {lo.gatePass?.actualReturnDate
+                          ? <span className="text-green-700 font-medium"> · returned {formatDate(lo.gatePass.actualReturnDate)}</span>
+                          : lo.gatePass?.status === 'CLOSED'
+                            ? <span className="text-green-700 font-medium"> · closed</span>
+                            : <span className="text-amber-700"> · in progress</span>}
                       </li>
                     ))}
                   </ul>

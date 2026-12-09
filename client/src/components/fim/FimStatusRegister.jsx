@@ -9,7 +9,7 @@ import Card from '../ui/Card';
 import Button from '../ui/Button';
 import Badge from '../ui/Badge';
 import Modal from '../ui/Modal';
-import Input, { Select } from '../ui/Input';
+import { Select } from '../ui/Input';
 import SearchBar from '../shared/SearchBar';
 
 // ──── FIM / Customer Property register ────
@@ -74,6 +74,23 @@ function FimTile({ tone = 'navy', label, value, hint }) {
 // with assignment + acceptance controls and a red return-date countdown.
 // `onOpenProduct` is optional - the register links to the product page when the
 // host screen can navigate there.
+// Where the FIM's return gate pass is in the outward workflow (it is a normal
+// Outward pass, so it moves through the same desks).
+const OUTWARD_STAGE_LABEL = {
+  PENDING_STORE: 'Awaiting Store Incharge',
+  PENDING_ACCOUNTS: 'With Accounts (DC)',
+  PENDING_STORE_REVIEW: 'Stores final review',
+  PENDING_LOGISTICS: 'Awaiting dispatch',
+  IN_TRANSIT: 'In transit',
+  PENDING_APPROVAL: 'Awaiting approval',
+  APPROVED: 'Approved',
+  OPEN: 'Open',
+};
+// Vehicle / driver: Logistics picks from the registers on v2 passes; older
+// passes typed them in.
+const outwardVehicle = (g) => g?.vehicleNo || g?.assignedVehicle?.regNumber || '';
+const outwardDriver = (g) => g?.driverName || g?.assignedDriver?.name || g?.assignedVehicle?.driverName || '';
+
 export default function FimStatusRegister({ user, onOpenProduct }) {
   const [batches, setBatches] = useState([]);
   const [units, setUnits] = useState([]);
@@ -97,7 +114,7 @@ export default function FimStatusRegister({ user, onOpenProduct }) {
   const [acceptRemark, setAcceptRemark] = useState('');
   const [editRemarkText, setEditRemarkText] = useState('');
   const [readyNote, setReadyNote] = useState('');
-  const [sendOutForm, setSendOutForm] = useState({ vehicleNo: '', driverName: '', remarks: '' });
+  const [sendOutForm, setSendOutForm] = useState({ remarks: '' });
   const [actionError, setActionError] = useState('');
   const [actionBusy, setActionBusy] = useState(false);
   const [flash, setFlash] = useState('');
@@ -268,15 +285,13 @@ export default function FimStatusRegister({ user, onOpenProduct }) {
     try {
       const { data } = await api.post(
         `/gatepasses/fim-batches/${sendOutTarget.id}/send-out`,
-        {
-          vehicleNo: sendOutForm.vehicleNo.trim() || undefined,
-          driverName: sendOutForm.driverName.trim() || undefined,
-          remarks: sendOutForm.remarks.trim() || undefined,
-        },
+        { remarks: sendOutForm.remarks.trim() || undefined },
       );
       setSendOutTarget(null);
-      setSendOutForm({ vehicleNo: '', driverName: '', remarks: '' });
-      setFlash(`Return gate pass ${data.passNumber} created - pending Store Incharge.`);
+      setSendOutForm({ remarks: '' });
+      setFlash(data.status === 'PENDING_ACCOUNTS'
+        ? `Return gate pass ${data.passNumber} raised - with Accounts for the DC. Track it on Gate Pass → Outward.`
+        : `Return gate pass ${data.passNumber} raised - pending Store Incharge. Track it on Gate Pass → Outward.`);
       setTimeout(() => setFlash(''), 8000);
       fetchBatches();
     } catch (err) {
@@ -427,7 +442,7 @@ export default function FimStatusRegister({ user, onOpenProduct }) {
     const returnableCount = metas.filter((m) => m.isReturnable).length;
     const returnedCount = metas.filter((m) => m.lastOutward?.actualReturnDate).length;
     const inTransitCount = metas.filter((m) => m.alreadySentOut && !m.lastOutward?.actualReturnDate).length;
-    const returnVehicles = [...new Set(metas.map((m) => m.lastOutward?.vehicleNo).filter(Boolean))];
+    const returnVehicles = [...new Set(metas.map((m) => outwardVehicle(m.lastOutward)).filter(Boolean))];
 
     return {
       metas,
@@ -602,7 +617,7 @@ export default function FimStatusRegister({ user, onOpenProduct }) {
               {new Date(lastOutward.actualReturnDate).toLocaleDateString()}
             </div>
           ) : lastOutward ? (
-            <div className="text-[10px] text-blue-700">In transit</div>
+            <div className="text-[10px] text-blue-700">{OUTWARD_STAGE_LABEL[lastOutward.status] || 'In progress'}</div>
           ) : (
             <span className="text-gray-400 text-[11px]">-</span>
           )}
@@ -611,14 +626,14 @@ export default function FimStatusRegister({ user, onOpenProduct }) {
           )}
         </td>
         <td className={`px-3 py-3 ${groupBorder}`}>
-          {lastOutward?.vehicleNo ? (
+          {outwardVehicle(lastOutward) ? (
             <>
               <div className="text-[11px] text-gray-800 flex items-center gap-1">
-                <Truck size={11} className="text-gray-400" /> {lastOutward.vehicleNo}
+                <Truck size={11} className="text-gray-400" /> {outwardVehicle(lastOutward)}
               </div>
-              {lastOutward.driverName && (
+              {outwardDriver(lastOutward) && (
                 <div className="text-[10px] text-gray-500 flex items-center gap-1 mt-0.5">
-                  <UserIcon size={9} /> {lastOutward.driverName}
+                  <UserIcon size={9} /> {outwardDriver(lastOutward)}
                 </div>
               )}
             </>
@@ -1261,10 +1276,6 @@ export default function FimStatusRegister({ user, onOpenProduct }) {
               </div>
             </div>
 
-            <div className="grid grid-cols-2 gap-3">
-              <Input label="Vehicle No." value={sendOutForm.vehicleNo} onChange={(e) => setSendOutForm({ ...sendOutForm, vehicleNo: e.target.value })} placeholder="e.g. AP 31 CD 1234" />
-              <Input label="Driver name" value={sendOutForm.driverName} onChange={(e) => setSendOutForm({ ...sendOutForm, driverName: e.target.value })} placeholder="Driver's full name" />
-            </div>
             <div>
               <label className="block text-sm font-medium text-gray-700 mb-1">Send-out remarks</label>
               <textarea
@@ -1277,7 +1288,7 @@ export default function FimStatusRegister({ user, onOpenProduct }) {
             </div>
 
             <p className="text-[11px] text-gray-500">
-              The Store Incharge will arrange vehicle confirmation and Accounts will give final approval, same as a standard gate pass.
+              It runs as a normal Outward gate pass: Accounts adds the DC / invoice, Stores does the final review, Logistics assigns the vehicle and dispatches, and the FIM shows returned here once Logistics confirms it reached the customer. The same return can also be raised from Gate Pass → Create → FIM Return.
             </p>
 
             <div className="flex justify-end gap-2 pt-2 border-t border-gray-200">

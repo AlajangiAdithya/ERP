@@ -27,6 +27,7 @@ export default function TableWorkbench({
   allowInsert = false,
   allowDelete = false,
   emptyHint = 'Choose a table to begin.',
+  embedded = false,        // inside another page's tab: no hero, no page padding
 }) {
   const [tables, setTables] = useState([]);
   const [loadingTables, setLoadingTables] = useState(true);
@@ -259,8 +260,8 @@ export default function TableWorkbench({
   );
 
   return (
-    <div className="p-3 sm:p-6 space-y-4 sm:space-y-6">
-      <PageHero title={title} subtitle={subtitle} eyebrow={eyebrow} icon={icon} />
+    <div className={embedded ? 'space-y-4 sm:space-y-6' : 'p-3 sm:p-6 space-y-4 sm:space-y-6'}>
+      {!embedded && <PageHero title={title} subtitle={subtitle} eyebrow={eyebrow} icon={icon} />}
 
       {note && (
         <div className="text-xs text-gray-600 bg-gray-50 border border-gray-200 rounded-lg px-3 py-2">{note}</div>
