@@ -6,13 +6,14 @@ const { authorize } = require('../middleware/rbac');
 const { generateSequentialNumber, paginate, isUniqueViolation, withDocRetry, getFinancialYear } = require('../utils/helpers');
 const { canApprove, getTier, getTierLabel, getApproversForTier } = require('../utils/approvalTiers');
 const { quotationUpload, publicUrlFor } = require('../middleware/upload');
-const { recomputePRItemQuotationStatus, syncPRStatusAfterChange } = require('../utils/prClosure');
+const { recomputePRItemQuotationStatus, syncPRStatusAfterChange, advancePRStage, POST_QUOTATION_STAGES } = require('../utils/prClosure');
 const {
   QTY_TOLERANCE,
   resolveSupplierId,
   checkSuppliersCompliance,
   complianceErrorPayload,
 } = require('../utils/quotationHelpers');
+const { validateReason } = require('../utils/reasonValidation');
 
 const router = express.Router();
 
@@ -638,10 +639,15 @@ router.put('/:id', authenticate, authorize('PURCHASE_OFFICER'), async (req, res)
     if (quotation.isSelected) {
       return res.status(400).json({ error: 'Cannot edit a selected quotation' });
     }
+    if (quotation.supersededAt) {
+      return res.status(400).json({ error: 'This quotation was replaced by an approved one and can no longer be edited' });
+    }
     if (quotation.isUnion) {
       return res.status(400).json({ error: 'Union quotations cannot be edited inline - delete and recreate to change' });
     }
-    if (!['APPROVED', 'QUOTATION_SUBMITTED'].includes(quotation.purchaseRequest.status)) {
+    // IN_PROGRESS / QUOTATION_APPROVED too: a revoked approval lands back here
+    // as a draft while sibling lines on the same PR may already be on POs.
+    if (!['APPROVED', 'QUOTATION_SUBMITTED', 'IN_PROGRESS', 'QUOTATION_APPROVED'].includes(quotation.purchaseRequest.status)) {
       return res.status(400).json({ error: 'Cannot edit quotations at this stage' });
     }
 
@@ -1367,6 +1373,14 @@ router.put('/:id/select', authenticate, authorize('ADMIN'), async (req, res) => 
       });
     }
 
+    // A quotation another approval replaced is history only - the screens hide
+    // it, and the server must refuse it too (it would order lines twice).
+    if (quotation.supersededAt) {
+      return res.status(400).json({
+        error: 'This quotation was replaced by another approved quotation and can no longer be approved.',
+      });
+    }
+
     // Hold-fix gate: a held quotation must be resubmitted by the PO first
     // (which clears holdNote/heldAt) before admin can approve it.
     if (quotation.heldAt) {
@@ -1467,6 +1481,32 @@ router.put('/:id/select', authenticate, authorize('ADMIN'), async (req, res) => 
       const match = scoped.find(p => normalizeName(p.productName) === target);
       return !!match && approvedPrItemIdSet.has(match.id);
     });
+
+    // No line may end up on two orders. If one of this quotation's lines is
+    // already on a purchase order from a DIFFERENT quotation, the right move is
+    // to revoke that approval first (POST /:id/revoke), not to order it again.
+    // This quotation's own orders are excluded so a repeat approval still
+    // reaches the idempotent branch below.
+    if (approvedPrItemIdSet.size > 0) {
+      const lineIds = [...approvedPrItemIdSet];
+      const [direct, viaUnion] = await Promise.all([
+        prisma.purchaseOrderItem.findFirst({
+          where: { purchaseRequestItemId: { in: lineIds }, purchaseOrder: { quotationId: { not: quotation.id } } },
+          select: { productName: true, purchaseOrder: { select: { orderNumber: true, supplierName: true } } },
+        }),
+        prisma.purchaseOrderItemAllocation.findFirst({
+          where: { purchaseRequestItemId: { in: lineIds }, purchaseOrderItem: { purchaseOrder: { quotationId: { not: quotation.id } } } },
+          select: { purchaseOrderItem: { select: { productName: true, purchaseOrder: { select: { orderNumber: true, supplierName: true } } } } },
+        }),
+      ]);
+      const hit = direct || viaUnion?.purchaseOrderItem;
+      if (hit) {
+        const orderLabel = hit.purchaseOrder.orderNumber || `the ${hit.purchaseOrder.supplierName} draft order`;
+        return res.status(400).json({
+          error: `"${hit.productName}" is already on ${orderLabel} from another approved quotation. Revoke that approval first if this quotation should replace it.`,
+        });
+      }
+    }
 
     // Set when the approval turns out to be a repeat - the orders already exist,
     // so there is nothing new to announce.
@@ -1812,6 +1852,273 @@ router.put('/:id/select', authenticate, authorize('ADMIN'), async (req, res) => 
     res.json({ message: 'Quotation approved and orders created', purchaseOrders: createdOrders });
   } catch (error) {
     console.error('Select quotation error:', error);
+    res.status(500).json({ error: 'Internal server error' });
+  }
+});
+
+// POST /api/quotations/:id/revoke - Purchase pulls back an APPROVED quotation.
+// Real-world case: two suppliers were asked, only one replied in time, that
+// quote got approved, then the late one came in cheaper. Approval already
+// created draft PO(s), so revoking is only allowed while EVERY one of them is
+// still untouched (not placed, no payment, no goods, no QC, no inward). Those
+// drafts are deleted, the PR quantities they committed are released, any
+// competing quotes this approval had superseded come back, and this quote
+// returns to PO draft. Purchase then adds / edits the better quote and sends
+// the set to admin again - a fresh approval is always required.
+// Admin can revoke too (e.g. approved the wrong supplier by mistake).
+// Quotation-stage PRs, plus PRs whose OTHER lines already moved on (order
+// placed, goods in, ...) - advancePRStage below puts those back to a
+// quotation-stage status so the reopened line can be quoted again.
+const REVOKABLE_PR_STATUSES = ['APPROVED', 'IN_PROGRESS', 'QUOTATION_SUBMITTED', 'QUOTATION_APPROVED', ...POST_QUOTATION_STAGES];
+
+// Thrown inside the revoke transaction when the state changed under us
+// (order placed / quote revoked by someone else between the check and the write).
+class RevokeConflict extends Error {}
+
+router.post('/:id/revoke', authenticate, authorize('PURCHASE_OFFICER', 'ADMIN'), async (req, res) => {
+  try {
+    const check = validateReason(req.body?.reason, { fieldLabel: 'reason for revoking the approval' });
+    if (!check.ok) return res.status(400).json({ error: check.error });
+    const reason = check.cleaned || String(req.body.reason).trim();
+
+    const quotation = await prisma.quotation.findUnique({
+      where: { id: req.params.id },
+      include: {
+        items: { select: { sourceAllocations: true } },
+        purchaseRequest: { select: { id: true, requestNumber: true, status: true } },
+        sourceRequests: { include: { purchaseRequest: { select: { id: true, requestNumber: true, status: true } } } },
+        purchaseOrders: {
+          include: {
+            items: { include: { allocations: true } },
+            _count: { select: { paymentRequests: true, qcInspections: true } },
+          },
+        },
+      },
+    });
+
+    if (!quotation) return res.status(404).json({ error: 'Quotation not found' });
+    if (!quotation.isSelected) {
+      return res.status(400).json({ error: 'Only an approved quotation can be revoked' });
+    }
+
+    const orders = quotation.purchaseOrders;
+    const orderIds = orders.map(o => o.id);
+    const inwardCount = orderIds.length === 0 ? 0 : await prisma.materialInwardRegister.count({
+      where: { purchaseOrderId: { in: orderIds } },
+    });
+
+    // Once anything real has happened on a PO the approval can no longer be
+    // quietly undone - the order has to be dealt with on the PO page instead.
+    const blockers = [];
+    for (const o of orders) {
+      const label = o.orderNumber || `${o.supplierName} draft`;
+      if (o.status !== 'PENDING_ACCOUNTING' || o.creditPlacedAt) blockers.push(`${label} has already been placed`);
+      if (o._count.paymentRequests > 0) blockers.push(`${label} has a payment request`);
+      if (o.goodsArrived || o.items.some(i => (i.receivedQty || 0) > 0)) blockers.push(`${label} has goods received`);
+      if (o._count.qcInspections > 0) blockers.push(`${label} has a QC inspection`);
+      if (o.closedAt) blockers.push(`${label} is closed`);
+    }
+    if (inwardCount > 0) blockers.push('stores have already inwarded material against these orders');
+    if (blockers.length > 0) {
+      return res.status(400).json({
+        error: `Cannot revoke - ${blockers.join('; ')}. Only approvals whose purchase orders are still unplaced drafts can be revoked.`,
+        blockers,
+      });
+    }
+
+    const sourcePRs = quotation.isUnion
+      ? quotation.sourceRequests.map(s => s.purchaseRequest).filter(Boolean)
+      : (quotation.purchaseRequest ? [quotation.purchaseRequest] : []);
+
+    // A closed, rejected or on-hold PR takes no new quotations.
+    const pastQuoting = sourcePRs.filter(pr => !REVOKABLE_PR_STATUSES.includes(pr.status));
+    if (pastQuoting.length > 0) {
+      return res.status(400).json({
+        error: `Cannot revoke - ${pastQuoting.map(pr => `${pr.requestNumber} is ${pr.status.replace(/_/g, ' ').toLowerCase()}`).join('; ')}. That PR can no longer take a new quotation.`,
+      });
+    }
+
+    // Same rollup the approval did, run in reverse.
+    const prItemDeltas = new Map();
+    for (const po of orders) {
+      for (const poItem of po.items) {
+        if (po.isUnion) {
+          for (const alloc of (poItem.allocations || [])) {
+            prItemDeltas.set(alloc.purchaseRequestItemId, (prItemDeltas.get(alloc.purchaseRequestItemId) || 0) + alloc.allocatedQty);
+          }
+        } else if (poItem.purchaseRequestItemId) {
+          prItemDeltas.set(poItem.purchaseRequestItemId, (prItemDeltas.get(poItem.purchaseRequestItemId) || 0) + poItem.quantity);
+        }
+      }
+    }
+
+    let restoredCount = 0;
+    await prisma.$transaction(async (tx) => {
+      // Claim the quotation first - a second revoke (double click, or Admin and
+      // Purchase at once) finds isSelected already false and stops here.
+      const claimed = await tx.quotation.updateMany({
+        where: { id: quotation.id, isSelected: true },
+        data: { isSelected: false },
+      });
+      if (claimed.count === 0) throw new RevokeConflict('This approval has already been revoked.');
+
+      // Atomic decrement (approval used an atomic increment), then floor at 0
+      // in case legacy data was already short.
+      for (const [prItemId, delta] of prItemDeltas) {
+        await tx.purchaseRequestItem.updateMany({ where: { id: prItemId }, data: { purchasedQty: { decrement: delta } } });
+      }
+      if (prItemDeltas.size > 0) {
+        await tx.purchaseRequestItem.updateMany({
+          where: { id: { in: [...prItemDeltas.keys()] }, purchasedQty: { lt: 0 } },
+          data: { purchasedQty: 0 },
+        });
+      }
+
+      // Items, allocations, source links and number history cascade. Re-check
+      // the draft conditions in the same statement: if an order got placed
+      // after the checks above, fewer rows match and the whole revoke rolls back.
+      if (orderIds.length > 0) {
+        const deleted = await tx.purchaseOrder.deleteMany({
+          where: {
+            id: { in: orderIds },
+            status: 'PENDING_ACCOUNTING',
+            creditPlacedAt: null,
+            goodsArrived: false,
+            closedAt: null,
+            paymentRequests: { none: {} },
+            qcInspections: { none: {} },
+          },
+        });
+        if (deleted.count !== orderIds.length) {
+          throw new RevokeConflict('One of the purchase orders was placed or updated just now. Refresh and check it before revoking.');
+        }
+      }
+
+      // Competitors this approval pushed out come back exactly as they were
+      // (sent to admin, draft or on hold), so admin can pick one of them again -
+      // but only if none of their lines has since gone onto ANOTHER order.
+      // Restoring such a quote would let admin approve it and create a second
+      // PO for a line that is already being bought.
+      const competitors = await tx.quotation.findMany({
+        where: { supersededByQuotationId: quotation.id },
+        select: {
+          id: true,
+          isUnion: true,
+          purchaseRequestId: true,
+          items: { select: { productName: true, sourceAllocations: true } },
+        },
+      });
+      const restorableIds = [];
+      for (const c of competitors) {
+        let lineIds;
+        if (c.isUnion) {
+          lineIds = c.items.flatMap(qi => Array.isArray(qi.sourceAllocations) ? qi.sourceAllocations.map(a => a.purchaseRequestItemId) : []);
+        } else {
+          const names = new Set(c.items.map(qi => normalizeName(qi.productName)));
+          const prLines = c.purchaseRequestId
+            ? await tx.purchaseRequestItem.findMany({ where: { requestId: c.purchaseRequestId }, select: { id: true, productName: true } })
+            : [];
+          lineIds = prLines.filter(l => names.has(normalizeName(l.productName))).map(l => l.id);
+        }
+        const onOrder = lineIds.length === 0 ? 0 : (
+          await tx.purchaseOrderItem.count({ where: { purchaseRequestItemId: { in: lineIds } } })
+          + await tx.purchaseOrderItemAllocation.count({ where: { purchaseRequestItemId: { in: lineIds } } })
+        );
+        if (onOrder === 0) restorableIds.push(c.id);
+      }
+      if (restorableIds.length > 0) {
+        await tx.quotation.updateMany({
+          where: { id: { in: restorableIds } },
+          data: { supersededAt: null, supersededByQuotationId: null },
+        });
+      }
+      restoredCount = restorableIds.length;
+
+      await tx.quotation.update({
+        where: { id: quotation.id },
+        data: {
+          selectionNote: null,
+          submittedToAdminAt: null,
+          submittedToAdminById: null,
+          revokedAt: new Date(),
+          revokedById: req.user.id,
+          revokeReason: reason,
+          revokeCount: { increment: 1 },
+        },
+      });
+
+      if (quotation.isUnion) {
+        const prItemIds = quotation.items.flatMap(qi =>
+          Array.isArray(qi.sourceAllocations) ? qi.sourceAllocations.map(s => s.purchaseRequestItemId) : []);
+        if (prItemIds.length > 0) {
+          const poolMembers = await tx.materialPoolItem.findMany({
+            where: { purchaseRequestItemId: { in: prItemIds } },
+            select: { poolId: true },
+          });
+          const poolIds = [...new Set(poolMembers.map(m => m.poolId))];
+          if (poolIds.length > 0) {
+            await tx.materialPool.updateMany({
+              where: { id: { in: poolIds }, status: 'APPROVED' },
+              data: { status: 'OPEN' },
+            });
+          }
+        }
+      }
+
+      for (const pr of sourcePRs) {
+        const prItems = await tx.purchaseRequestItem.findMany({ where: { requestId: pr.id }, select: { id: true } });
+        await recomputePRItemQuotationStatus(tx, prItems.map(i => i.id));
+        await syncPRStatusAfterChange(tx, pr.id);
+      }
+      // The revoked line now needs a quote again - pull a PR that other lines
+      // had pushed to Order Placed (or later) back so it can take one.
+      await advancePRStage(tx, sourcePRs.map(p => p.id), null);
+    });
+
+    const prLabel = sourcePRs.map(p => p.requestNumber).join(', ');
+    const freedNumbers = orders.map(o => o.orderNumber).filter(Boolean);
+    const byAdmin = req.user.role === 'ADMIN';
+    const actor = req.user.name || (byAdmin ? 'Admin' : 'Purchase');
+    const message = `${actor} (${byAdmin ? 'Admin' : 'Purchase'}) revoked the approval of quotation ${quotation.quotationNumber} (${prLabel}). ${orders.length} draft purchase order(s) were withdrawn${freedNumbers.length ? ` (${freedNumbers.join(', ')})` : ''}. ${byAdmin ? 'Purchase: add or edit the quotation and send it for approval again.' : 'A revised quotation will be sent for fresh approval.'} Reason: ${reason}`;
+    // Tell everyone involved except the side that did it.
+    const notifyRoles = byAdmin ? ['PURCHASE_OFFICER', 'ACCOUNTING'] : ['ADMIN', 'ACCOUNTING'];
+    await prisma.notification.createMany({
+      data: notifyRoles.map(role => ({
+        type: 'QUOTATION_REVOKED',
+        title: `Quotation Approval Revoked: ${quotation.quotationNumber}`,
+        message,
+        targetRole: role,
+        sentById: req.user.id,
+      })),
+    });
+
+    await prisma.auditLog.create({
+      data: {
+        userId: req.user.id,
+        action: 'REVOKE_QUOTATION_APPROVAL',
+        entity: 'Quotation',
+        entityId: quotation.id,
+        details: {
+          quotationNumber: quotation.quotationNumber,
+          reason,
+          totalAmount: quotation.totalAmount,
+          previousSelectionNote: quotation.selectionNote,
+          sourcePurchaseRequests: sourcePRs,
+          withdrawnPurchaseOrders: orders.map(o => ({ id: o.id, orderNumber: o.orderNumber, supplierName: o.supplierName, totalAmount: o.totalAmount })),
+          restoredCompetingQuotations: restoredCount,
+        },
+        ipAddress: req.ip,
+      },
+    });
+
+    res.json({
+      message: `Approval revoked. ${orders.length} draft PO(s) withdrawn${restoredCount ? `, ${restoredCount} competing quotation(s) restored` : ''}. ${req.user.role === 'ADMIN' ? 'Purchase has been notified to send a revised quotation.' : 'Add or edit the quotation on the Quotations page, then send it to admin again.'}`,
+      withdrawnOrders: orders.length,
+      restoredCount,
+    });
+  } catch (error) {
+    if (error instanceof RevokeConflict) return res.status(409).json({ error: error.message });
+    console.error('Revoke quotation error:', error);
     res.status(500).json({ error: 'Internal server error' });
   }
 });

@@ -3,6 +3,7 @@ const { z } = require('zod');
 const prisma = require('../config/db');
 const { authenticate } = require('../middleware/auth');
 const { authorize } = require('../middleware/rbac');
+const { advancePRStage } = require('../utils/prClosure');
 const { generateSequentialNumber, paginate, applyDateFilter, isUniqueViolation, withDocRetry, computeTax } = require('../utils/helpers');
 
 const router = express.Router();
@@ -352,12 +353,9 @@ router.put('/:id/pay', authenticate, authorize('ACCOUNTING', 'ADMIN'), async (re
           ? (order.sourceRequests || []).map((s) => s.purchaseRequest.id)
           : (order.purchaseRequest ? [order.purchaseRequest.id] : []);
 
-        if (sourcePRIds.length) {
-          await tx.purchaseRequest.updateMany({
-            where: { id: { in: sourcePRIds } },
-            data: { status: 'ORDER_PLACED' },
-          });
-        }
+        // Not a blanket stamp - a PR with lines still waiting for a quote stays
+        // quotable (see advancePRStage).
+        await advancePRStage(tx, sourcePRIds, 'ORDER_PLACED');
       }
 
       return result;

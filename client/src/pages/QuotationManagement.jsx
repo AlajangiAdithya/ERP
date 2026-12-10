@@ -1395,7 +1395,7 @@ function ReviewQuotationsModal({ purchaseRequest, onClose, onUpdated, isApprover
                         ) : q.submittedToAdminAt ? (
                           <Badge color="green">Sent to admin</Badge>
                         ) : (
-                          <Badge color="amber">Draft</Badge>
+                          <Badge color="amber">{q.revokedAt ? 'Draft · approval revoked' : 'Draft'}</Badge>
                         )}
                       </div>
                       <p className="text-xs text-gray-500 mt-0.5">
@@ -1423,6 +1423,13 @@ function ReviewQuotationsModal({ purchaseRequest, onClose, onUpdated, isApprover
                       {q.selectionNote && (
                         <div className="mt-2 bg-green-50 border border-green-200 rounded p-2 text-xs text-green-900">
                           <span className="font-semibold">Admin note: </span>{q.selectionNote}
+                        </div>
+                      )}
+                      {q.revokedAt && !q.isSelected && (
+                        <div className="mt-2 bg-red-50 border border-red-200 rounded p-2 text-xs text-red-900">
+                          <span className="font-semibold inline-flex items-center gap-1"><RefreshCw size={11} /> Approval revoked {formatDateTime(q.revokedAt)}: </span>
+                          {q.revokeReason}
+                          <span className="block text-red-700 mt-0.5">Needs fresh admin approval.</span>
                         </div>
                       )}
                       {q.holdNote && !q.isSelected && (
@@ -1732,6 +1739,13 @@ function UnionReviewModal({ unionGroup, onClose, onUpdated, isApprover, isPO }) 
                       {q.selectionNote && (
                         <div className="mt-2 bg-green-50 border border-green-200 rounded p-2 text-xs text-green-900">
                           <span className="font-semibold">Admin note: </span>{q.selectionNote}
+                        </div>
+                      )}
+                      {q.revokedAt && !q.isSelected && (
+                        <div className="mt-2 bg-red-50 border border-red-200 rounded p-2 text-xs text-red-900">
+                          <span className="font-semibold inline-flex items-center gap-1"><RefreshCw size={11} /> Approval revoked {formatDateTime(q.revokedAt)}: </span>
+                          {q.revokeReason}
+                          <span className="block text-red-700 mt-0.5">Needs fresh admin approval.</span>
                         </div>
                       )}
                       {q.holdNote && !q.isSelected && (

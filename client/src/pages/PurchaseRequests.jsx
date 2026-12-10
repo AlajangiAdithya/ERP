@@ -1869,6 +1869,13 @@ function ProcurementJourney({ request }) {
   if (request.status === 'GOODS_ARRIVED' && activePO?.status === 'QC_PENDING') {
     currentIndex = statusOrder.findIndex((s) => s.key === 'QC_PENDING');
   }
+  // IN_PROGRESS = the PR's items are at different stages (some ordered or
+  // received, others still being quoted). It has no single step of its own -
+  // light up to "Quotations Collected" and explain under the tracker.
+  const isMixed = request.status === 'IN_PROGRESS';
+  if (isMixed) {
+    currentIndex = statusOrder.findIndex((s) => s.key === 'QUOTATION_SUBMITTED');
+  }
   const effectiveIndex = request.status === 'REJECTED' ? -1 : currentIndex;
 
   if (request.status === 'CASH_PURCHASE') {
@@ -1890,6 +1897,11 @@ function ProcurementJourney({ request }) {
       <h4 className="text-sm font-semibold text-gray-700 mb-3 flex items-center gap-1">
         <TrendingUp size={14} /> Procurement Journey
       </h4>
+      {isMixed && (
+        <div className="mb-3 text-xs text-navy-700 bg-navy-50 border border-navy-200 rounded px-2 py-1">
+          In progress - items on this PR are at different stages (some may already be ordered or received while others are still being quoted). Check each item's status below.
+        </div>
+      )}
       <ol className="relative border-l-2 border-gray-200 ml-2 space-y-3">
         {statusOrder.map((stage, idx) => {
           const reached = idx <= effectiveIndex;
@@ -2937,20 +2949,20 @@ export default function PurchaseRequests() {
   // never sees it: a held PR hasn't reached them yet. Accounts do see it now,
   // but only because they raise PRs themselves (Finance still doesn't).
   const tabs = isPO
-    ? ['ALL', 'APPROVED', 'CASH_PURCHASE', 'QUOTATION_SUBMITTED', 'QUOTATION_APPROVED', 'ORDER_PLACED', 'GOODS_ARRIVED', 'QC_PASSED', 'INWARD_DONE', 'COMPLETED']
+    ? ['ALL', 'APPROVED', 'CASH_PURCHASE', 'QUOTATION_SUBMITTED', 'IN_PROGRESS', 'QUOTATION_APPROVED', 'ORDER_PLACED', 'GOODS_ARRIVED', 'QC_PASSED', 'INWARD_DONE', 'COMPLETED']
     : isAccounting
     ? [
         'ALL',
         // Accounts raise their own PRs, so they need the pre-approval stages as
         // well - otherwise a PR they just filed is only findable under "All".
         ...(isManager ? ['PENDING_ADMIN', 'ON_HOLD', 'APPROVED'] : []),
-        'QUOTATION_APPROVED', 'ORDER_PLACED', 'COMPLETED',
+        'IN_PROGRESS', 'QUOTATION_APPROVED', 'ORDER_PLACED', 'COMPLETED',
       ]
     : isQC
-    ? ['ALL', 'PENDING_QC', 'PENDING_ADMIN', 'ON_HOLD', 'APPROVED', 'GOODS_ARRIVED', 'QC_PASSED']
+    ? ['ALL', 'PENDING_QC', 'PENDING_ADMIN', 'ON_HOLD', 'APPROVED', 'IN_PROGRESS', 'GOODS_ARRIVED', 'QC_PASSED']
     : isQcManaged
-    ? ['ALL', 'PENDING_QC', 'PENDING_ADMIN', 'ON_HOLD', 'APPROVED', 'ORDER_PLACED', 'GOODS_ARRIVED', 'QC_PASSED', 'INWARD_DONE', 'COMPLETED', 'REJECTED']
-    : ['ALL', 'PENDING_ADMIN', 'ON_HOLD', 'APPROVED', 'QUOTATION_SUBMITTED', 'QUOTATION_APPROVED', 'ORDER_PLACED', 'GOODS_ARRIVED', 'QC_PASSED', 'INWARD_DONE', 'COMPLETED', 'REJECTED'];
+    ? ['ALL', 'PENDING_QC', 'PENDING_ADMIN', 'ON_HOLD', 'APPROVED', 'IN_PROGRESS', 'ORDER_PLACED', 'GOODS_ARRIVED', 'QC_PASSED', 'INWARD_DONE', 'COMPLETED', 'REJECTED']
+    : ['ALL', 'PENDING_ADMIN', 'ON_HOLD', 'APPROVED', 'QUOTATION_SUBMITTED', 'IN_PROGRESS', 'QUOTATION_APPROVED', 'ORDER_PLACED', 'GOODS_ARRIVED', 'QC_PASSED', 'INWARD_DONE', 'COMPLETED', 'REJECTED'];
 
   // The status tab is applied server-side; this is a belt-and-braces filter for
   // the moment between switching tabs and the new page arriving.

@@ -2,7 +2,7 @@ import { useState, useEffect, useMemo, useRef } from 'react';
 import {
   Truck, CreditCard, CheckCircle, Eye, PackagePlus,
   ChevronRight, ChevronDown, Phone, Building2, FileText, Package, Layers, Clock,
-  Upload, Trash2, Handshake, XCircle, AlertTriangle, Pencil, History, Hash,
+  Upload, Trash2, Handshake, XCircle, AlertTriangle, Pencil, History, Hash, Undo2,
 } from 'lucide-react';
 import api from '../api/axios';
 import { useAuth } from '../context/AuthContext';
@@ -20,6 +20,7 @@ import {
   PO_NUMBER_PENDING_LABEL, PO_NUMBER_FILL_LABEL, poNumberLabel,
 } from '../utils/roles';
 import { slaRemarkState } from '../utils/sla';
+import { reasonError } from '../utils/reasonValidation';
 import { SlaNotice, SlaDelayRemark } from '../components/shared/SlaGate';
 import TatBadge from '../components/shared/TatBadge';
 import PageHero from '../components/shared/PageHero';
@@ -1091,6 +1092,67 @@ function RenumberPoForm({ order, onCancel, onDone }) {
 // ════════════════ END TEMPORARY FEATURE - PO RE-NUMBERING ═══════════════════
 
 // ─── Order Detail Modal ───
+// Purchase pulls back the approval of the quotation behind this draft order -
+// e.g. a cheaper quote arrived after the first one was approved. Every draft PO
+// that quotation created is withdrawn, the quote returns to draft on the
+// Quotations page, and a fresh admin approval is needed.
+function RevokeApprovalForm({ order, byAdmin, onCancel, onDone }) {
+  const [reason, setReason] = useState('');
+  const [saving, setSaving] = useState(false);
+  const err = reason.trim() ? reasonError(reason, { fieldLabel: 'reason for revoking the approval' }) : null;
+  const submit = async () => {
+    const e = reasonError(reason, { fieldLabel: 'reason for revoking the approval' });
+    if (e) return alert(e);
+    if (!confirm(`Revoke the approval of ${order.quotation?.quotationNumber}? All draft purchase orders created from it will be withdrawn.`)) return;
+    setSaving(true);
+    try {
+      const { data } = await api.post(`/quotations/${order.quotation.id}/revoke`, { reason: reason.trim() });
+      alert(data.message);
+      onDone();
+    } catch (ex) {
+      alert(ex.response?.data?.error || 'Failed to revoke the approval');
+    }
+    setSaving(false);
+  };
+  return (
+    <div className="w-full bg-red-50 border border-red-200 rounded-md p-4 space-y-3">
+      <div>
+        <h4 className="text-sm font-semibold text-red-900 flex items-center gap-2">
+          <Undo2 size={16} /> Revoke quotation approval
+        </h4>
+        <p className="text-xs text-red-800 mt-1">
+          {byAdmin
+            ? <>Use this to take back the approval of <span className="font-semibold">{order.quotation?.quotationNumber}</span> (e.g. a better quote is available or the wrong one was approved).</>
+            : <>Use this when a better quotation came in after <span className="font-semibold">{order.quotation?.quotationNumber}</span> was approved.</>}
+          This draft order{order.orderNumber ? ` (${order.orderNumber})` : ''} and any other draft orders from the same quotation are withdrawn,
+          the quotation goes back to <span className="font-semibold">Draft</span> on the Quotations page, and competing quotes it had replaced come back.
+          {byAdmin
+            ? ' Purchase must send a quotation again and it needs a fresh approval. Purchase and Accounting are notified.'
+            : ' Add or edit the new quote there and send it to admin - a fresh approval is required. Admin and Accounting are notified.'}
+        </p>
+      </div>
+      <div>
+        <label className="block text-xs font-medium text-gray-700 mb-1">Reason <span className="text-red-500">*</span></label>
+        <textarea
+          value={reason}
+          onChange={(e) => setReason(e.target.value)}
+          placeholder="e.g. Second supplier sent a lower quote after approval - 8% cheaper with same delivery time."
+          rows={3}
+          maxLength={500}
+          className="w-full px-3 py-2 border rounded-md text-sm"
+        />
+        {err && <p className="text-xs text-red-600 mt-0.5">{err}</p>}
+      </div>
+      <div className="flex gap-2">
+        <Button size="sm" onClick={submit} disabled={saving || !!err || !reason.trim()}>
+          {saving ? 'Revoking...' : 'Confirm - Revoke Approval'}
+        </Button>
+        <Button size="sm" variant="secondary" onClick={onCancel}>Cancel</Button>
+      </div>
+    </div>
+  );
+}
+
 function OrderDetailModal({ order, onClose, onUpdated, onReloadOrder, userRole }) {
   const [showPaymentForm, setShowPaymentForm] = useState(false);
   const [paymentAmount, setPaymentAmount] = useState('');
@@ -1120,6 +1182,7 @@ function OrderDetailModal({ order, onClose, onUpdated, onReloadOrder, userRole }
   const [showAssignNumber, setShowAssignNumber] = useState(false);
   // TEMPORARY (rollout): PO number correction - see RenumberPoForm above.
   const [showRenumber, setShowRenumber] = useState(false);
+  const [showRevoke, setShowRevoke] = useState(false);
   const [iir, setIir] = useState({
     batchNumber: '',
     invoiceNo: '',
@@ -2135,6 +2198,29 @@ function OrderDetailModal({ order, onClose, onUpdated, onReloadOrder, userRole }
               <QCInspectionCard key={qc.id} qc={qc} />
             ))}
           </div>
+        )}
+
+        {/* Revoke the approval behind a still-unplaced draft - numbered or not. */}
+        {(isPO || userRole === 'ADMIN') && isPendingAccounting && !order.creditPlacedAt && order.quotation?.id && (
+          showRevoke ? (
+            <RevokeApprovalForm
+              order={order}
+              byAdmin={userRole === 'ADMIN'}
+              onCancel={() => setShowRevoke(false)}
+              onDone={() => { setShowRevoke(false); onClose(); onUpdated(); }}
+            />
+          ) : (
+            <div className="flex items-center justify-between gap-3 bg-gray-50 border rounded-md px-3 py-2">
+              <span className="text-xs text-gray-600">
+                {isPO
+                  ? 'Got a better quote after approval? Revoke it and send the new quote for approval.'
+                  : 'Approved the wrong quotation? Revoke it - Purchase will send a quotation for fresh approval.'}
+              </span>
+              <Button size="sm" variant="secondary" onClick={() => setShowRevoke(true)}>
+                <Undo2 size={14} className="mr-1" /> Revoke Approval
+              </Button>
+            </div>
+          )
         )}
 
         {/* Action Buttons.

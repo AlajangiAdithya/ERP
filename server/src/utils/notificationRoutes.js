@@ -78,6 +78,7 @@ const NOTIFICATION_ROUTES = {
   // Quotations
   QUOTATION_REVIEW: '/quotations',
   QUOTATION_APPROVED: '/quotations',
+  QUOTATION_REVOKED: '/quotations',
   QUOTATION_HOLD: '/quotations',
   QUOTATION_RESUBMITTED: '/quotations',
 

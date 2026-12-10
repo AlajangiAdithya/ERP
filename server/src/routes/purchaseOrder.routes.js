@@ -12,7 +12,7 @@ const {
   DEPT_BY_ROLE, computeTax, parsePoNumber, buildPoNumber, normalisePoCount, PO_COUNT_MAX_DIGITS, poNumberLabel,
   getFinancialYear, isValidFinancialYear, nextPoCountForFy,
 } = require('../utils/helpers');
-const { cancelLeftoverPRItems } = require('../utils/prClosure');
+const { cancelLeftoverPRItems, advancePRStage } = require('../utils/prClosure');
 const { validateReason } = require('../utils/reasonValidation');
 const {
   EXPORT_ROW_CAP, addInfoSheet, addSheet, createWorkbook, dateCell,
@@ -851,12 +851,9 @@ router.put('/:id/place-on-credit', authenticate, authorize('PURCHASE_OFFICER'), 
         ? (order.sourceRequests || []).map((s) => s.purchaseRequest.id)
         : (order.purchaseRequest ? [order.purchaseRequest.id] : []);
 
-      if (sourcePRIds.length) {
-        await tx.purchaseRequest.updateMany({
-          where: { id: { in: sourcePRIds } },
-          data: { status: 'ORDER_PLACED' },
-        });
-      }
+      // Not a blanket stamp - a PR with lines still waiting for a quote stays
+      // quotable (see advancePRStage).
+      await advancePRStage(tx, sourcePRIds, 'ORDER_PLACED');
 
       return updatedOrder;
     });
@@ -1046,12 +1043,7 @@ router.put('/:id/goods-arrived', authenticate, authorize('STORE_MANAGER', 'ADMIN
         include: ORDER_INCLUDE,
       });
 
-      if (sourcePRIds.length) {
-        await tx.purchaseRequest.updateMany({
-          where: { id: { in: sourcePRIds } },
-          data: { status: 'GOODS_ARRIVED' },
-        });
-      }
+      await advancePRStage(tx, sourcePRIds, 'GOODS_ARRIVED');
 
       const createdInspection = await tx.qCInspection.create({
         data: {
@@ -1527,10 +1519,7 @@ router.put('/:id/inward', authenticate, authorize('STORE_MANAGER', 'ADMIN'), asy
                 : o.items.every(i => i.receivedQty >= i.quantity)
             );
             if (everyOrderDone) {
-              await tx.purchaseRequest.update({
-                where: { id: prId },
-                data: { status: 'INWARD_DONE' },
-              });
+              await advancePRStage(tx, [prId], 'INWARD_DONE');
             }
           }
         }

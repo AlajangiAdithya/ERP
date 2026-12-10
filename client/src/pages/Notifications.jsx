@@ -51,6 +51,7 @@ const typeColors = {
   PR_REMARK_UPDATED: 'blue',
   QUOTATION_REVIEW: 'yellow',
   QUOTATION_APPROVED: 'green',
+  QUOTATION_REVOKED: 'orange',
   QUOTATION_HOLD: 'yellow',
   QUOTATION_RESUBMITTED: 'yellow',
   WORK_ORDER_PENDING_ADMIN: 'yellow',

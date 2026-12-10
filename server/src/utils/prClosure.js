@@ -337,10 +337,67 @@ function buildCoverageSummary(items) {
   return summary;
 }
 
+// ── Post-quotation stage changes on a PR ──
+// Placing an order, goods arriving, QC passing and inward each used to stamp
+// the WHOLE PR with that stage. On a multi-line PR where another line was
+// still waiting for a quote, that locked the line out for good: every
+// quotation step only accepts a PR in a quotation-stage status, and
+// syncPRStatusAfterChange never moves a PR back from ORDER_PLACED onwards.
+const POST_QUOTATION_STAGES = ['ORDER_PLACED', 'GOODS_ARRIVED', 'QC_PASSED', 'INWARD_DONE'];
+const OPEN_QUOTE_STATUSES = ['AWAITING_QUOTATION', 'QUOTATION_SUBMITTED', 'QUOTATION_HELD'];
+
+// Lines that still need a quotation: on the quotation track AND on no purchase
+// order at all. The PO check matters - PRs from before per-line tracking
+// existed still read AWAITING_QUOTATION on lines that were ordered long ago.
+async function prHasOpenQuoteLines(tx, prId) {
+  // Union lines are linked through allocations (a relation, filtered here);
+  // single-PR lines through PurchaseOrderItem.purchaseRequestItemId, a plain
+  // column, so that half is checked with a second query.
+  const candidates = await tx.purchaseRequestItem.findMany({
+    where: {
+      requestId: prId,
+      itemQuotationStatus: { in: OPEN_QUOTE_STATUSES },
+      poItemAllocations: { none: {} },
+      // A line Admin approved at 0 was dropped - it will never get a quote.
+      OR: [{ adminApprovedQty: null }, { adminApprovedQty: { gt: 0 } }],
+    },
+    select: { id: true },
+  });
+  if (candidates.length === 0) return false;
+  const onPo = await tx.purchaseOrderItem.findMany({
+    where: { purchaseRequestItemId: { in: candidates.map(c => c.id) } },
+    select: { purchaseRequestItemId: true },
+  });
+  const onPoIds = new Set(onPo.map(i => i.purchaseRequestItemId));
+  return candidates.some(c => !onPoIds.has(c.id));
+}
+
+// Move PR(s) to a post-quotation stage - unless a line still needs a quote.
+// Then the PR stays (or goes back to) its quotation-stage status so that line
+// can still be quoted, sent and approved. Pass stage = null to only re-check
+// (e.g. after a revoke reopened a line).
+async function advancePRStage(tx, prIds, stage) {
+  for (const prId of [...new Set((prIds || []).filter(Boolean))]) {
+    const pr = await tx.purchaseRequest.findUnique({ where: { id: prId }, select: { status: true } });
+    if (!pr) continue;
+    if (await prHasOpenQuoteLines(tx, prId)) {
+      if (POST_QUOTATION_STAGES.includes(pr.status)) {
+        await tx.purchaseRequest.update({ where: { id: prId }, data: { status: 'IN_PROGRESS' } });
+      }
+      await syncPRStatusAfterChange(tx, prId);
+    } else if (stage && pr.status !== stage) {
+      await tx.purchaseRequest.update({ where: { id: prId }, data: { status: stage } });
+    }
+  }
+}
+
 module.exports = {
   PR_ITEM_QUOTATION_STATUS,
   recomputePRItemQuotationStatus,
   syncPRStatusAfterChange,
   cancelLeftoverPRItems,
   buildCoverageSummary,
+  POST_QUOTATION_STAGES,
+  prHasOpenQuoteLines,
+  advancePRStage,
 };

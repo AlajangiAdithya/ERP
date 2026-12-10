@@ -3,6 +3,7 @@ const { z } = require('zod');
 const prisma = require('../config/db');
 const { authenticate } = require('../middleware/auth');
 const { authorize } = require('../middleware/rbac');
+const { advancePRStage } = require('../utils/prClosure');
 const { generateSequentialNumber, paginate, applyDateFilter, isUniqueViolation, withDocRetry } = require('../utils/helpers');
 const { qcDocsUpload, publicUrlFor } = require('../middleware/upload');
 
@@ -458,10 +459,7 @@ router.put('/:id/result', authenticate, authorize('QC'), async (req, res) => {
           data: { status: 'QC_PASSED' },
         });
         if (order.purchaseRequest?.id) {
-          await tx.purchaseRequest.update({
-            where: { id: order.purchaseRequest.id },
-            data: { status: 'QC_PASSED' },
-          });
+          await advancePRStage(tx, [order.purchaseRequest.id], 'QC_PASSED');
         }
       } else if (result === 'FAILED') {
         await tx.purchaseOrder.update({

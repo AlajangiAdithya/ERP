@@ -1048,6 +1048,13 @@ model Quotation {
   supersededByQuotationId String?
   supersededBy            Quotation?        @relation("QuotationSuperseded", fields: [supersededByQuotationId], references: [id])
   superseded              Quotation[]       @relation("QuotationSuperseded")
+  // Purchase pulled an approval back (a better quote came in late). The draft
+  // POs it had produced are deleted and the quote returns to PO draft so it
+  // can be edited / re-sent alongside the new quote for fresh admin approval.
+  revokedAt               DateTime?
+  revokedById             String?
+  revokeReason            String?
+  revokeCount             Int               @default(0)
   createdById             String
   createdBy               User              @relation("QuotationCreator", fields: [createdById], references: [id])
   createdAt               DateTime          @default(now())
