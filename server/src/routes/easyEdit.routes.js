@@ -20,6 +20,7 @@ const prisma = require('../config/db');
 const { authenticate } = require('../middleware/auth');
 const { dataEditorOnly } = require('../middleware/dataEditorOnly');
 const { paginate, OWNER_DEPTS } = require('../utils/helpers');
+const { renameMaterial, relinkPrLine, productByCode, codeOf } = require('../utils/materialChain');
 
 const router = express.Router();
 router.use(authenticate, dataEditorOnly);
@@ -204,34 +205,13 @@ router.put('/stock/:id', async (req, res) => {
 
       // ── details + copies on PR / quotation / PO / pool / inward lines ──
       const detailData = {
-        materialCode: d.materialCode, sku: d.materialCode, name: d.name,
-        category: blankToNull(d.category), unit: d.unit, description: blankToNull(d.description),
+        materialCode: d.materialCode, sku: d.materialCode, description: blankToNull(d.description),
         shelfLife: blankToNull(d.shelfLife), storageTemp: blankToNull(d.storageTemp),
       };
       if (d.minStockLevel !== undefined) detailData.minStockLevel = d.minStockLevel;
       await tx.product.update({ where: { id: product.id }, data: detailData });
-
-      const lineData = {};
-      if (d.name !== product.name) lineData.productName = d.name;
-      if (d.unit !== product.unit) lineData.productUnit = d.unit;
-      const typeChanged = (d.category || null) !== (product.category || null);
-      if (Object.keys(lineData).length || typeChanged) {
-        const prData = { ...lineData };
-        if (typeChanged) prData.materialType = d.category || null;
-        await tx.purchaseRequestItem.updateMany({ where: { productId: product.id }, data: prData });
-      }
-      if (Object.keys(lineData).length) {
-        await tx.quotationItem.updateMany({ where: { productId: product.id }, data: lineData });
-        await tx.purchaseOrderItem.updateMany({ where: { productId: product.id }, data: lineData });
-        await tx.materialPool.updateMany({ where: { productId: product.id }, data: lineData });
-      }
-      const inwardData = {};
-      if (d.name !== product.name) inwardData.itemDescription = d.name;
-      if (d.unit !== product.unit) inwardData.uom = d.unit;
-      if (typeChanged) inwardData.materialType = d.category || null;
-      if (Object.keys(inwardData).length) {
-        await tx.materialInwardRegister.updateMany({ where: { productId: product.id }, data: inwardData });
-      }
+      // Name / UOM / type are copied onto every document - see utils/materialChain.
+      await renameMaterial(tx, product, { name: d.name, unit: d.unit, category: blankToNull(d.category) });
 
       // ── batches ──
       const byId = new Map(product.batches.map((b) => [b.id, b]));
@@ -328,6 +308,30 @@ router.put('/stock/:id', async (req, res) => {
   } catch (error) { sendError(res, error, 'stock save'); }
 });
 
+// Material picker for the PR-line "Material Code" box: active catalogue
+// materials matching a code or name.
+router.get('/materials', async (req, res) => {
+  try {
+    const q = (req.query.q || '').trim();
+    const rows = await prisma.product.findMany({
+      where: {
+        isActive: true, isCustomerProperty: false,
+        ...(q ? {
+          OR: [
+            { materialCode: { contains: q, mode: 'insensitive' } },
+            { sku: { contains: q, mode: 'insensitive' } },
+            { name: { contains: q, mode: 'insensitive' } },
+          ],
+        } : {}),
+      },
+      orderBy: { name: 'asc' },
+      take: 30,
+      select: { id: true, name: true, materialCode: true, sku: true, unit: true, currentStock: true },
+    });
+    res.json({ rows: rows.map((p) => ({ ...p, code: codeOf(p) })) });
+  } catch (error) { sendError(res, error, 'material lookup'); }
+});
+
 // ═══════════════════════════════ PURCHASE REQUESTS ═══════════════════════════════
 
 router.get('/prs', async (req, res) => {
@@ -371,6 +375,8 @@ router.get('/prs/:id', async (req, res) => {
           select: {
             id: true, productName: true, productUnit: true, requestedQty: true, adminApprovedQty: true,
             purchasedQty: true, requiredByDate: true, purpose: true, materialSpecification: true, itemRemarks: true,
+            productId: true,
+            product: { select: { id: true, name: true, materialCode: true, sku: true, isActive: true } },
           },
         },
       },
@@ -385,6 +391,10 @@ const prSchema = z.object({
   notes: optText,
   items: z.array(z.object({
     id: z.string().uuid(),
+    // Material: a different code moves the line to that existing material; a new
+    // name renames the material itself everywhere (utils/materialChain).
+    materialCode: z.string().trim().max(100).optional().nullable(),
+    productName: z.string().trim().min(1, 'Material name is required').max(500).optional(),
     requestedQty: z.number().min(0),
     adminApprovedQty: z.number().min(0).nullable().optional(),
     productUnit: z.string().trim().min(1),
@@ -398,12 +408,45 @@ const prSchema = z.object({
 router.put('/prs/:id', async (req, res) => {
   try {
     const body = prSchema.parse(req.body);
+    const moved = [];
     const { oldNumber } = await prisma.$transaction(async (tx) => {
       const pr = await tx.purchaseRequest.findUnique({
-        where: { id: req.params.id }, select: { id: true, requestNumber: true, items: { select: { id: true } } },
+        where: { id: req.params.id },
+        select: {
+          id: true, requestNumber: true,
+          items: { select: { id: true, requestId: true, productId: true, productName: true, product: true } },
+        },
       });
       if (!pr) throw httpError(404, 'Purchase request not found');
       const itemIds = new Set(pr.items.map((i) => i.id));
+      const itemById = new Map(pr.items.map((i) => [i.id, i]));
+      const relinked = new Set();
+
+      // ── material changes first, so the line copy below reads the result ──
+      for (const it of body.items) {
+        const line = itemById.get(it.id);
+        if (!line) throw httpError(400, 'A line in the form does not belong to this PR');
+        const code = (it.materialCode || '').trim();
+        const currentCode = line.product ? codeOf(line.product) : '';
+        if (code && code !== currentCode) {
+          const target = await productByCode(tx, code);
+          if (!target) throw httpError(400, `No material with code ${code} in Master Data. Add it there first, or use an existing code.`);
+          const out = await relinkPrLine(tx, line, target);
+          if (out.changed) relinked.add(line.id);
+          moved.push({ line: line.productName, to: `${target.name} (${codeOf(target)})`, ...out });
+          continue;
+        }
+        const name = (it.productName || '').trim();
+        if (name && name !== line.productName) {
+          if (line.product) {
+            // The line names a catalogue material - renaming it renames the material.
+            await renameMaterial(tx, line.product, { name });
+          } else {
+            // Free-text line (Tools & Fixtures) - only this line and its copies.
+            await tx.purchaseRequestItem.update({ where: { id: line.id }, data: { productName: name } });
+          }
+        }
+      }
 
       await tx.purchaseRequest.update({
         where: { id: pr.id },
@@ -416,7 +459,8 @@ router.put('/prs/:id', async (req, res) => {
           data: {
             requestedQty: it.requestedQty,
             adminApprovedQty: it.adminApprovedQty ?? null,
-            productUnit: it.productUnit,
+            // A relinked line takes its UOM from the new material.
+            productUnit: relinked.has(it.id) ? undefined : it.productUnit,
             requiredByDate: it.requiredByDate === undefined ? undefined : toDate(it.requiredByDate),
             purpose: blankToNull(it.purpose),
             materialSpecification: blankToNull(it.materialSpecification),
@@ -446,7 +490,7 @@ router.put('/prs/:id', async (req, res) => {
     }, { maxWait: 10000, timeout: 30000 });
 
     await rewriteNotifications(oldNumber, body.requestNumber);
-    res.json({ ok: true });
+    res.json({ ok: true, moved });
   } catch (error) { sendError(res, error, 'PR save'); }
 });
 

@@ -1,0 +1,582 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>RAPS ERP System Map</title>
+<style>
+:root{--bg:#f2f4f7;--ink:#1d2128;--mute:#5b6270;--line:#c9c4b8;--card:#fff;--red:#c62828;--redbg:#fdecea;--amb:#8f5500;--ambbg:#fff4e0;--grn:#1b7a43;--grnbg:#e6f4ec;--blu:#1f5fa8}
+*{box-sizing:border-box}
+html,body{margin:0;background:var(--bg);color:var(--ink);font-family:"Segoe UI",Arial,sans-serif}
+#wrap{position:relative;width:6380px;padding:70px 80px 90px}
+svg#edges{position:absolute;left:0;top:0;pointer-events:none;overflow:visible;z-index:1}
+h1{font-size:96px;margin:0;letter-spacing:-2px;line-height:1}
+.subtitle{font-size:30px;color:var(--mute);margin-top:14px;max-width:3000px}
+.top{display:flex;gap:60px;align-items:flex-start;justify-content:space-between}
+.stats{display:flex;gap:22px}
+.stat{background:var(--card);border:2px solid var(--line);border-radius:18px;padding:18px 26px;min-width:190px}
+.stat b{display:block;font-size:54px;line-height:1}
+.stat span{font-size:20px;color:var(--mute)}
+.stat.crit b{color:var(--red)} .stat.high b{color:#b3470a} .stat.med b{color:var(--amb)}
+.legend{display:flex;flex-wrap:wrap;gap:18px 34px;margin:34px 0 0;font-size:22px;align-items:center}
+.legend i{display:inline-block;width:26px;height:18px;border-radius:5px;margin-right:8px;vertical-align:-2px;border:2px solid #0002}
+.legend .ln{display:inline-block;width:60px;height:0;border-top:4px solid;margin-right:8px;vertical-align:4px}
+/* access band */
+.band{margin-top:50px;display:grid;grid-template-columns:2.2fr 1.3fr 1.5fr;gap:40px}
+.panel{background:var(--card);border:2px solid var(--line);border-radius:22px;padding:26px 30px;position:relative;z-index:2}
+.panel h2{margin:0 0 16px;font-size:34px}
+.panel.danger{border-color:var(--red);background:#fff7f6}
+.roles{display:flex;flex-wrap:wrap;gap:10px}
+.role{font-size:18px;padding:7px 12px;border-radius:10px;background:#eef1f6;border:1px solid #d5dae3}
+.role b{font-size:15px;color:var(--mute);margin-left:6px}
+.role.h{background:var(--redbg);border-color:#f0b8b3}
+.small{font-size:19px;color:var(--mute);line-height:1.4;margin-top:12px}
+ul.tight{margin:6px 0 0;padding-left:24px;font-size:20px;line-height:1.45}
+/* lanes */
+.lanes{display:grid;grid-template-columns:600px 640px 640px 560px 800px 640px 640px 660px 580px;gap:0 34px;margin-top:40px}
+.lane{position:relative}
+.lane-h{border-radius:20px 20px 0 0;padding:20px 22px;color:#fff;position:relative;z-index:2}
+.lane-h .n{font-size:20px;opacity:.85;letter-spacing:2px;font-weight:600}
+.lane-h .t{font-size:34px;font-weight:700;line-height:1.1;margin-top:4px}
+.lane-h .d{font-size:18px;opacity:.9;margin-top:8px;line-height:1.35}
+.lane-b{background:#00000008;border-radius:0 0 20px 20px;padding:30px 18px 36px;display:flex;flex-direction:column;gap:66px}
+.row{display:flex;gap:16px;justify-content:center;align-items:flex-start}
+.node{position:relative;z-index:2;background:var(--card);border:2.5px solid #9aa3b2;border-radius:16px;padding:14px 16px 14px;flex:1;min-width:0;box-shadow:0 2px 0 #0000000d}
+.node .who{font-size:15px;font-weight:700;color:var(--blu);text-transform:uppercase;letter-spacing:.6px;margin-bottom:4px}
+.node .t{font-size:22px;font-weight:700;line-height:1.2}
+.node .s{font-size:17px;color:var(--mute);line-height:1.35;margin-top:6px}
+.node .s code,.reg code{font-family:Consolas,monospace;font-size:.92em;background:#0000000c;padding:0 4px;border-radius:4px}
+.node.start{border-radius:40px;border-color:#3d4654;background:#eef0f4}
+.node.state{border-color:#5b7fb8}
+.node.gate{border-color:var(--amb);background:var(--ambbg)}
+.node.gate::before{content:"GATE";position:absolute;left:14px;top:-13px;background:var(--amb);color:#fff;font-size:13px;font-weight:700;padding:2px 8px;border-radius:6px;letter-spacing:1px}
+.node.end{border-color:var(--grn);background:var(--grnbg);border-width:3.5px}
+.node.side{flex:.8;border-style:dashed;background:#fafafa}
+.node.hole{border-color:var(--red);background:var(--redbg);border-width:3px}
+.node.hole::before{content:"LOOPHOLE";position:absolute;left:14px;top:-13px;background:var(--red);color:#fff;font-size:13px;font-weight:700;padding:2px 8px;border-radius:6px;letter-spacing:1px}
+.node.ok::after{content:"✓ solid";position:absolute;right:12px;bottom:-14px;background:var(--grn);color:#fff;font-size:13px;font-weight:700;padding:2px 8px;border-radius:6px}
+.badges{position:absolute;right:-10px;top:-16px;display:flex;gap:5px;flex-wrap:wrap;justify-content:flex-end;max-width:70%}
+.bd{background:var(--red);color:#fff;font-size:15px;font-weight:800;padding:3px 9px;border-radius:20px;border:2px solid #fff;box-shadow:0 1px 3px #0004}
+.bd.h{background:#b3470a}.bd.m{background:var(--amb)}.bd.l{background:#6b7280}
+.chips{display:flex;flex-wrap:wrap;gap:5px;margin-top:8px}
+.chip{font-size:14px;font-weight:600;padding:3px 8px;border-radius:7px;background:#e8edf5;color:#2b4a78;border:1px solid #cdd8ea}
+.nid{position:absolute;left:-10px;top:-14px;color:#fff;font-size:15px;font-weight:800;padding:2px 9px;border-radius:8px;border:2px solid #fff;box-shadow:0 1px 3px #0003;z-index:3}
+.node.gate .nid,.node.hole .nid{left:auto;right:auto;left:70px}
+.node.hole .nid{left:100px}
+.jumps{display:flex;flex-direction:column;gap:5px;margin-top:8px}
+.jumps:empty{display:none}
+.jmp{display:flex;align-items:center;gap:7px;font-size:15.5px;font-weight:600;padding:4px 8px;border-radius:9px;border:2px solid;line-height:1.2}
+.jmp.x{border-color:#1f5fa8;background:#eaf2fb;color:#163f70}
+.jmp.f{border-color:#3d4654;background:#eef0f4;color:#2a3039}
+.jmp.s{border-color:#6b7280;border-style:dashed;background:#f5f6f8;color:#3d4350}
+.jmp.r{border-color:#c62828;border-style:dashed;background:#fdecea;color:#8e1b1b}
+.jmp.in{opacity:.92}
+.jmp .arr{font-size:17px}
+.jmp .tag{color:#fff;font-weight:800;padding:1px 7px;border-radius:6px;font-size:14px}
+.jmp i{font-weight:500;opacity:.85}
+.sec{font-size:56px;margin:90px 0 26px;letter-spacing:-1px}
+.intro{display:grid;grid-template-columns:3290px 1fr;gap:40px;align-items:stretch}
+.gloss .gl{display:grid;grid-template-columns:1fr 1fr;gap:12px 28px;font-size:21px;line-height:1.35}
+.gloss .gl b{color:#1f5fa8}
+.story{display:grid;grid-template-columns:repeat(6,1fr);gap:20px}
+.st{display:flex;gap:16px;align-items:flex-start;background:#fff;border:2px solid var(--line);box-shadow:inset 0 10px 0 var(--c);padding-top:26px;border-radius:16px;padding:18px 20px;font-size:22px;line-height:1.35;position:relative;z-index:2}
+.st>b{flex:none;width:52px;height:52px;border-radius:50%;background:var(--c);color:#fff;font-size:28px;display:flex;align-items:center;justify-content:center}
+.st u{text-decoration:none;font-weight:800;color:var(--c);margin-right:6px}
+.howto{display:flex;flex-wrap:wrap;gap:16px 46px;font-size:22px;align-items:center;margin-bottom:10px}
+.nidx{color:#fff;font-weight:800;padding:2px 10px;border-radius:8px;margin-right:6px}
+.elabel{position:absolute;z-index:3;font-size:16px;font-weight:700;padding:3px 9px;border-radius:8px;background:#fff;border:2px solid;white-space:nowrap;transform:translate(-50%,-50%)}
+/* register */
+.reg{margin-top:110px;position:relative;z-index:2}
+.reg h2{font-size:64px;margin:0 0 10px}
+.reg .lead{font-size:26px;color:var(--mute);margin-bottom:34px}
+.grid{display:grid;grid-template-columns:repeat(4,1fr);gap:26px}
+.card{background:var(--card);border:2px solid var(--line);border-radius:16px;padding:20px 24px 20px 36px;box-shadow:inset 12px 0 0 var(--sc)}
+.card.c{--sc:var(--red)}.card.h{--sc:#b3470a}.card.m{--sc:var(--amb)}.card.l{--sc:#6b7280}
+.card .hd{display:flex;gap:12px;align-items:baseline}
+.card .id{font-size:28px;font-weight:800}
+.card .sv{font-size:14px;font-weight:800;padding:3px 9px;border-radius:6px;color:#fff;letter-spacing:1px}
+.card.c .sv{background:var(--red)}.card.h .sv{background:#b3470a}.card.m .sv{background:var(--amb)}.card.l .sv{background:#6b7280}
+.card .tt{font-size:24px;font-weight:700;margin:8px 0 6px;line-height:1.2}
+.card .wh{font-size:16px;color:var(--blu);font-family:Consolas,monospace;margin-bottom:8px}
+.card p{font-size:18px;line-height:1.42;margin:6px 0}
+.card p.fx{color:var(--grn)}
+.bottom{display:grid;grid-template-columns:1fr 1fr 1fr;gap:34px;margin-top:60px}
+.foot{margin-top:50px;font-size:20px;color:var(--mute)}
+</style></head>
+<body><div id="wrap">
+<svg id="edges"></svg>
+
+<div class="top">
+ <div>
+  <h1>RAPS ERP · Full System Map</h1>
+  <div class="subtitle">Every chain, every status, who can push it forward, how the chains feed each other, and every loophole found in the server code. Red pills on a box = a loophole at that step (details in the register at the bottom). Read each column top → bottom. Built from <code>server/src/routes/*</code>, <code>middleware/*</code>, <code>prisma/schema.prisma</code> as of 13 Dec 2026.</div>
+ </div>
+ <div class="stats">
+  <div class="stat"><b>9</b><span>business chains</span></div>
+  <div class="stat"><b>25</b><span>roles</span></div>
+  <div class="stat"><b>~100</b><span>DB models</span></div>
+  <div class="stat crit"><b id="nC">0</b><span>critical</span></div>
+  <div class="stat high"><b id="nH">0</b><span>high</span></div>
+  <div class="stat med"><b id="nM">0</b><span>medium / low</span></div>
+ </div>
+</div>
+
+<div class="legend">
+ <span><i style="background:#eef0f4;border-radius:10px"></i>start / trigger</span>
+ <span><i style="background:#fff;border-color:#5b7fb8"></i>status / step</span>
+ <span><i style="background:var(--ambbg);border-color:var(--amb)"></i>gate (something must be true to pass)</span>
+ <span><i style="background:var(--grnbg);border-color:var(--grn)"></i>terminal / done</span>
+ <span><i style="background:#fafafa;border-style:dashed"></i>side path (hold / reject / undo)</span>
+ <span><i style="background:var(--redbg);border-color:var(--red)"></i>loophole path</span>
+ <span><span class="ln" style="border-color:#3d4654"></span>flow inside chain</span>
+ <span><span class="ln" style="border-color:#1f5fa8"></span>hand-off to another chain</span>
+ <span><span class="ln" style="border-color:#8a8f99;border-top-style:dashed"></span>side / back path</span>
+ <span><span class="ln" style="border-color:var(--red);border-top-style:dashed"></span>bypass / loophole route</span>
+ <span><span class="bd">C1</span> critical &nbsp;<span class="bd h">H1</span> high &nbsp;<span class="bd m">M1</span> medium &nbsp;<span class="bd l">L1</span> low</span>
+</div>
+
+<div class="band">
+ <div class="panel">
+  <h2>Access layer — roles &amp; their rank (<code>middleware/rbac.js</code>)</h2>
+  <div class="roles">
+   <span class="role h">SUPERADMIN<b>99 · bypasses all</b></span><span class="role">ADMIN<b>4</b></span>
+   <span class="role">STORE_MANAGER<b>3</b></span><span class="role">ACCOUNTING<b>3</b></span><span class="role">FINANCE<b>3</b></span><span class="role">SUPPLY_CHAIN<b>3</b></span><span class="role">SAFETY<b>3</b></span><span class="role">LOGISTICS<b>3</b></span><span class="role">HR<b>3</b></span>
+   <span class="role">PLANNING<b>2</b></span><span class="role">QC<b>2</b></span><span class="role">MANAGER<b>2</b></span><span class="role">INWARD_QC<b>2</b></span><span class="role">IN_PROCESS_QC<b>2</b></span><span class="role">DESIGNS<b>2</b></span>
+   <span class="role">PURCHASE_OFFICER<b>1</b></span><span class="role h">DATA_EDITOR<b>1 · hidden</b></span><span class="role">LAB<b>1</b></span><span class="role">METROLOGY<b>1</b></span><span class="role">NDT<b>1</b></span><span class="role">RND<b>1</b></span>
+   <span class="role">SITE_OFFICE<b>no rank</b></span>
+  </div>
+  <div class="small">Two kinds of guard are used: <b>authorize(list)</b> = exact roles only (safe), and <b>authorizeMinRole(X)</b> = "rank ≥ X" (dangerous — rank 1 means <i>every</i> role, rank 3 lets Accounting/HR/Logistics etc. in). Every loophole marked <span class="bd" style="font-size:13px">S1</span> <span class="bd" style="font-size:13px">S4</span> <span class="bd" style="font-size:13px">I1</span> comes from authorizeMinRole. Unit 1–5 managers are recognised by username <code>unit1…unit5</code> for master data.</div>
+ </div>
+ <div class="panel danger" id="BD">
+  <div class="badges"><span class="bd">X1</span><span class="bd">X2</span><span class="bd h">X3</span><span class="bd m">X8</span></div>
+  <h2 style="color:var(--red)">Back doors (touch every chain below)</h2>
+  <ul class="tight">
+   <li><b>SUPERADMIN</b> — passes every role check; raw table edit/insert/delete; reset passwords; <b>impersonate any user</b> (7-day token); backups.</li>
+   <li><b>DATA_EDITOR</b> (login <code>editing</code>) — "easy edit" on Stock, PRs, POs (price, qty, total, supplier), MIR, MIV + raw row edit/<b>delete</b>.</li>
+   <li><b>Neither leaves an audit row</b> — <code>audit.js</code> skips hidden roles.</li>
+   <li>Admin screen shows users' <b>plaintext passwords</b>.</li>
+  </ul>
+ </div>
+ <div class="panel">
+  <h2>Automatic engines</h2>
+  <ul class="tight">
+   <li><b>closureSla job</b> — WO lot 48h delivery-ack SLA, 45-day payment window, weekly follow-up reminders, alarms.</li>
+   <li><b>fimReturns job</b> — nags unit managers/stores before a returnable customer FIM's return date.</li>
+   <li><b>offsiteMiv job</b> — chases offsite MIVs stuck at PENDING.</li>
+   <li><b>workOrderAlarms</b> — PDC near/overdue, lot QC pending &gt;7d, payment due/overdue, BG expiring.</li>
+   <li><b>TAT badges</b> 24h yellow / 48h red on PR, PO, WO, GP; <b>48h SLA</b> on PR approval, PO placing, WO acceptance needs a delay remark that passes the gibberish checker.</li>
+   <li>Notifications + web-push to role / user on almost every step.</li>
+  </ul>
+ </div>
+</div>
+
+<h2 class="sec">① The big picture — how the 9 chains feed each other</h2>
+<div class="intro">
+ <div class="panel" style="padding:20px">
+ <svg viewBox="0 0 3240 700" width="3240" height="700" style="display:block">
+  <defs><marker id="ob" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="5" markerHeight="5" orient="auto"><path d="M0,0L10,5L0,10z" fill="#1f5fa8"/></marker>
+  <marker id="og" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="5" markerHeight="5" orient="auto"><path d="M0,0L10,5L0,10z" fill="#c62828"/></marker></defs>
+  <g font-family="Segoe UI,Arial" >
+  <!-- arrows first -->
+  <g stroke="#1f5fa8" stroke-width="6" fill="none" marker-end="url(#ob)">
+   <path d="M560,195 L700,195"/><path d="M1220,195 L1360,195"/><path d="M1880,195 L2020,195"/><path d="M2540,195 L2680,195"/>
+   <path d="M900,470 L900,272"/><path d="M1180,470 C1260,380 1330,330 1420,272"/>
+   <path d="M1620,270 L1620,468"/><path d="M2880,270 L2880,468"/><path d="M3000,470 L3000,272"/>
+   <path d="M300,270 L300,468"/>
+   <path d="M300,120 C300,30 2940,30 2940,118"/>
+   <path d="M2760,272 C2700,380 1150,380 1060,274"/>
+  </g>
+  <path d="M1560,470 L1560,272" stroke="#c62828" stroke-width="5" stroke-dasharray="14 9" fill="none" marker-end="url(#og)"/>
+  <g font-size="22" font-weight="700">
+   <g fill="#fff" stroke-width="3">
+    <rect x="575" y="150" width="112" height="36" rx="9" stroke="#1f5fa8"/><rect x="1236" y="150" width="112" height="36" rx="9" stroke="#1f5fa8"/><rect x="1888" y="150" width="124" height="36" rx="9" stroke="#1f5fa8"/><rect x="2548" y="150" width="124" height="36" rx="9" stroke="#1f5fa8"/>
+    <rect x="780" y="355" width="240" height="36" rx="9" stroke="#1f5fa8"/><rect x="1176" y="300" width="160" height="36" rx="9" stroke="#1f5fa8"/>
+    <rect x="1630" y="400" width="200" height="36" rx="9" stroke="#1f5fa8"/><rect x="2640" y="400" width="226" height="36" rx="9" stroke="#1f5fa8"/><rect x="3012" y="300" width="190" height="36" rx="9" stroke="#1f5fa8"/>
+    <rect x="312" y="360" width="140" height="36" rx="9" stroke="#1f5fa8"/><rect x="1440" y="20" width="360" height="36" rx="9" stroke="#1f5fa8"/><rect x="1800" y="340" width="330" height="36" rx="9" stroke="#1f5fa8"/>
+    <rect x="1330" y="520" width="216" height="36" rx="9" stroke="#c62828"/>
+   </g>
+   <g fill="#1f5fa8">
+    <text x="583" y="176">need buy</text><text x="1244" y="176">approved</text><text x="1896" y="176">goods in</text><text x="2556" y="176">stock +</text>
+    <text x="790" y="381">lines from catalogue</text><text x="1186" y="326">supplier OK?</text>
+    <text x="1640" y="426">pay against PO</text><text x="2650" y="426">material out / offsite</text><text x="3022" y="326">customer FIM in</text>
+    <text x="322" y="386">machines</text><text x="1452" y="46">Work Order links its MIVs (issue from stock)</text><text x="1812" y="366">short of stock → raise a PR</text>
+   </g>
+   <text x="1340" y="546" fill="#c62828">pay can rewrite PO</text>
+  </g>
+  <!-- boxes -->
+  <g font-size="34" font-weight="800" fill="#fff">
+   <rect x="40" y="120" width="520" height="150" rx="22" fill="#b23a48"/><text x="70" y="180">H · Work Orders</text>
+   <rect x="700" y="120" width="520" height="150" rx="22" fill="#1f5fa8"/><text x="730" y="180">B · Purchase Request</text>
+   <rect x="1360" y="120" width="520" height="150" rx="22" fill="#6a3fa0"/><text x="1390" y="180">C · Quotation → PO</text>
+   <rect x="2020" y="120" width="520" height="150" rx="22" fill="#2e7d32"/><text x="2050" y="180">E · Receive · QC · Inward</text>
+   <rect x="2680" y="120" width="520" height="150" rx="22" fill="#00796b"/><text x="2710" y="180">F · Stores &amp; Stock</text>
+   <rect x="40" y="470" width="520" height="150" rx="22" fill="#5d4037"/><text x="70" y="530">I · ION · Machines · HR…</text>
+   <rect x="700" y="470" width="520" height="150" rx="22" fill="#2f6f73"/><text x="730" y="530">A · Master Data · Suppliers</text>
+   <rect x="1360" y="470" width="520" height="150" rx="22" fill="#a0522d"/><text x="1390" y="530">D · Payments</text>
+   <rect x="2680" y="470" width="520" height="150" rx="22" fill="#455a64"/><text x="2710" y="530">G · Gate Passes · FIM</text>
+  </g>
+  <g font-size="22" fill="#ffffffdd">
+   <text x="70" y="220">customer order → make → bill → get paid</text>
+   <text x="730" y="220">department asks Purchase to buy</text>
+   <text x="1390" y="220">prices → Admin picks → PO placed</text>
+   <text x="2050" y="220">register → QC → becomes stock</text>
+   <text x="2710" y="220">MIV issue · transfer · adjust</text>
+   <text x="70" y="570">inter-office work, shop floor, registers</text>
+   <text x="730" y="570">catalogue + approved supplier list</text>
+   <text x="1390" y="570">request → Admin → Accounts pays</text>
+   <text x="2710" y="570">material crossing the gate</text>
+  </g>
+  </g>
+ </svg>
+ </div>
+ <div class="panel gloss">
+  <h2>Glossary — every short form used</h2>
+  <div class="gl">
+   <div><b>PR</b> Purchase Request — "please buy this"</div><div><b>PO</b> Purchase Order — the order sent to a supplier</div>
+   <div><b>MIR</b> Material Inward Register — log of goods received</div><div><b>MIV</b> Material Issue Voucher — "give me this from stores"</div>
+   <div><b>WO</b> Work Order — a customer's order we must make</div><div><b>SO</b> customer's Supply Order behind a WO</div>
+   <div><b>ION</b> Inter-Office Note — job between departments</div><div><b>FIM</b> Free-Issue Material — customer's own material with us</div>
+   <div><b>GP</b> Gate Pass · <b>DC</b> Delivery Challan</div><div><b>SA</b> Supplier Assessment · <b>VE</b> Vendor re-Evaluation</div>
+   <div><b>QC</b> Quality Check · <b>NCR</b> Non-Conformance Report</div><div><b>MTC</b> Mill Test Certificate · <b>IIR</b> Incoming Inspection Report</div>
+   <div><b>PDC</b> Probable Delivery Date promised to customer</div><div><b>BG</b> Bank Guarantee</div>
+   <div><b>SLA</b> time limit (48h) · <b>TAT</b> turnaround badge</div><div><b>FY</b> Financial Year, e.g. 26-27</div>
+   <div><b>MMR</b> Monitoring &amp; Measuring Resources (calibrated gear)</div><div><b>FEFO</b> First-Expiry-First-Out batch issue</div>
+   <div><b>Gate</b> = a check that must pass before the next step</div><div><b>Loophole</b> = a way to skip / break a check</div>
+  </div>
+ </div>
+</div>
+
+<h2 class="sec">② Follow one order from start to finish</h2>
+<div class="story">
+ <div class="st" style="--c:#b23a48"><b>1</b><div><u>H1</u> Customer's order arrives. Supply Chain logs a <b>Work Order</b>.</div></div>
+ <div class="st" style="--c:#b23a48"><b>2</b><div><u>H2 H3</u> Admin accepts it, then the unit manager accepts it (48h limit).</div></div>
+ <div class="st" style="--c:#00796b"><b>3</b><div><u>F1</u> Unit needs material → raises an <b>MIV</b>. If stock is short, a <b>PR</b> is raised.</div></div>
+ <div class="st" style="--c:#2f6f73"><b>4</b><div><u>A2 B1</u> Every PR line must be a material already in <b>Master Data</b>.</div></div>
+ <div class="st" style="--c:#1f5fa8"><b>5</b><div><u>B3</u> Admin approves the PR (Lab/NDT/Metrology PRs see QC first).</div></div>
+ <div class="st" style="--c:#6a3fa0"><b>6</b><div><u>C1–C3</u> Purchase collects quotes from <b>compliant</b> suppliers; Admin picks one.</div></div>
+ <div class="st" style="--c:#6a3fa0"><b>7</b><div><u>C4–C6</u> PO is drafted, Purchase types the PO number, order placed (advance or credit).</div></div>
+ <div class="st" style="--c:#a0522d"><b>8</b><div><u>D1–D3</u> Payment request → Admin approves → Accounts pays.</div></div>
+ <div class="st" style="--c:#2e7d32"><b>9</b><div><u>E2–E8</u> Goods arrive → MIR row → QC review → inward → <b>stock goes up</b>.</div></div>
+ <div class="st" style="--c:#00796b"><b>10</b><div><u>F3 F5</u> Stores issues against the MIV; unit collects. <b>Stock goes down.</b></div></div>
+ <div class="st" style="--c:#455a64"><b>11</b><div><u>G1–G7</u> Anything sent out (job-work, other site) leaves on a <b>gate pass</b>.</div></div>
+ <div class="st" style="--c:#b23a48"><b>12</b><div><u>H5–H11</u> Unit invoices → lot QC → Finance sends invoice+DC → ack → paid → <b>WO closed</b>.</div></div>
+</div>
+
+<h2 class="sec">③ Every chain in detail — read each column top → bottom</h2>
+<div class="howto">
+ <span><span class="nidx" style="background:#1f5fa8">B3</span> every box has an ID — use it to find a box</span>
+ <span><span class="jmp x" style="display:inline-flex"><span class="arr">➜</span><span class="tag" style="background:#6a3fa0">C1</span><span class="jt">Build quotation</span></span> = this step continues at box C1 (another place on the page)</span>
+ <span><span class="jmp x in" style="display:inline-flex"><span class="arr">⬅</span><span class="tag" style="background:#1f5fa8">B5a</span><span class="jt">from Quotation route</span></span> = you can arrive here from box B5a</span>
+ <span>Lines are only drawn where they don't hide behind a box — everything else is a jump tag.</span>
+</div>
+
+<div class="lanes" id="lanes"></div>
+
+<div class="reg">
+ <h2>Loophole register</h2>
+ <div class="lead">Each item was read in the server code (file:line given). Severity = how much money, stock or control it can cost. "Fix" is the smallest change that closes it.</div>
+ <div class="grid" id="reg"></div>
+ <div class="bottom">
+  <div class="panel"><h2 style="color:var(--grn)">Controls that already hold</h2><ul class="tight">
+   <li>Inventory transfer: source owner/Admin only; stock rechecked + moved inside one transaction.</li>
+   <li>MIV refused when stock sits in another unit/dept → transfer first.</li>
+   <li>PR lines must come from Master Data (Tools &amp; Fixtures the one free-text exception, catalogued at inward).</li>
+   <li>PR editable/cancellable only while pending/on-hold; own PRs only.</li>
+   <li>Quotation can't be edited once selected; supplier SA/VE expiry hard-blocks submit &amp; approve.</li>
+   <li>Operator QC (INWARD_QC / IN_PROCESS_QC) needs QC counter-sign; QC fail blocks inward.</li>
+   <li>PO close blocked while a payment is PENDING/APPROVED; WO close blocked until every lot is PAYMENT_RECEIVED.</li>
+   <li>Unit accept on WO checks it's your unit; machine allocation &amp; attendance are unit-scoped.</li>
+  </ul></div>
+  <div class="panel"><h2>Known open items (from project notes)</h2><ul class="tight">
+   <li><b>raps-key.pem</b> was pushed public — key still needs rotating and git history purged.</li>
+   <li><b>PR stage-lock repair script</b> not yet run on production.</li>
+   <li><b>Deploy runs <code>prisma db push</code></b> — migrations must be idempotent; a migration file is currently modified in git.</li>
+   <li><b>Temporary PO re-numbering</b> has no end date set.</li>
+   <li>Stores' temporary product-edit window ended 20 Sep 2026 — code still present but inert.</li>
+  </ul></div>
+  <div class="panel"><h2>Fix first (in this order)</h2><ul class="tight">
+   <li>1. Stop storing / showing plaintext passwords (X1); rotate the SSH key (X6).</li>
+   <li>2. Audit every SUPERADMIN / DATA_EDITOR write + impersonation (X2, X3).</li>
+   <li>3. Replace <code>authorizeMinRole</code> on suppliers + stock adjustment with explicit lists (S1, S4, I1).</li>
+   <li>4. Enforce supplier approvalStatus in compliance check (S2).</li>
+   <li>5. Payment cap counts open requests; pay never rewrites PO status (P1, P2).</li>
+   <li>6. Remove / lock <code>record-purchase</code> (R1).</li>
+   <li>7. Lock MIR product after QC; waiver = own-unit manager only (M1, M2).</li>
+   <li>8. Put <code>/uploads</code> behind auth (X4).</li>
+  </ul></div>
+ </div>
+ <div class="foot">Generated from source by Claude · RAPS-ERP · 13 Dec 2026 · server: Express + Prisma (Postgres) · client: React/Vite. Line numbers drift as code changes.</div>
+</div>
+</div>
+
+<script>
+// ---------------- LANES ----------------
+const L = [
+ {id:'A',c:'#2f6f73',t:'Master Data & Suppliers',d:'Catalogue every PR/MIR line must use · Approved Supplier List with SA/VE compliance',rows:[
+  [{id:'A1',k:'start',w:'Requester',t:'Needs a material that is not in the catalogue',s:'Asks Admin / QC / own unit manager to add it'}],
+  [{id:'A2',k:'state',w:'ADMIN · MANAGER · QC',t:'Add to Master Data',s:'<code>POST /products</code> · material code auto-counted per category block · "ID No." = Material Code'}],
+  [{id:'A3',k:'gate',w:'Unit 1–5 managers + author + Admin',t:'Edit master data / specs / MSDS',s:'Everyone else read-only. Incomplete master data puts an inward ON HOLD.'}],
+  [{id:'A4',k:'state',w:'System',t:'Product record + stock counters',s:'currentStock · per-unit stock · per-dept stock · batches · StockMovement ledger · edit history'}],
+  [{id:'A5',k:'start',w:'Any logged-in role (rank ≥1)',t:'Create supplier',s:'Vendor ID RAPS/SUP/#### auto',b:['S4']}],
+  [{id:'A6',k:'state',w:'Purchase',t:'Upload SA (assessment) / VE (re-evaluation) PDF + document date',s:'Upload auto-sends supplier to Admin',b:['S3']}],
+  [{id:'A7',k:'gate',w:'ADMIN',t:'Approval decision',s:'PENDING_APPROVAL → APPROVED / CONDITIONAL / REJECTED / TERMINATED'},{id:'A7b',k:'hole',w:'Any role (PATCH row)',t:'Type approvalStatus = APPROVED directly',s:'<code>PATCH /suppliers/:id</code> skips Admin',b:['S1']}],
+  [{id:'A8',k:'gate',w:'System',t:'Compliance check',s:'SA on file AND latest SA/VE date &lt; 1 year old. 7-day red warning. Used on quotation submit + approval.',b:['S2']}],
+  [{id:'A9',k:'state',w:'Purchase / QMS',t:'Re-evaluation · assessment forms · FY performance rating',s:'Re-eval decision TERMINATED flips the supplier to TERMINATED',b:['S4']}],
+ ]},
+ {id:'B',c:'#1f5fa8',t:'Purchase Request (PR)',d:'Any department asks Purchase to buy. Status is tracked per PR and per line.',rows:[
+  [{id:'B1',k:'start',w:'Manager · Designs · RnD · QC · Inward/In-process QC · Stores · Lab · Metrology · NDT · Safety · Planning · Accounting',t:'Raise PR (RAPS/PR/…)',s:'Lines from Master Data only (Tools &amp; Fixtures free text) · required-by ≥ 15 days · optional WO link <i>or</i> R&amp;D flag · multi-file specs/notes (links only)'}],
+  [{id:'B2a',k:'gate',w:'QC',t:'PENDING_QC',s:'Only Lab / Metrology / NDT PRs. QC approve → admin, reject → REJECTED'},{id:'B2b',k:'state',w:'Everyone else',t:'PENDING_ADMIN',s:'Editable / cancellable by raiser while pending'}],
+  [{id:'B3',k:'gate',w:'ADMIN',t:'Admin review',s:'Past 48h → delay remark required. Sets approved qty per line.',b:['R2']},{id:'B3h',k:'side',w:'Admin ↔ raiser',t:'ON_HOLD (clarify) · or REJECTED',s:'Hold = threaded Q&amp;A, raiser fixes + resends → PENDING_ADMIN'}],
+  [{id:'B4',k:'state',w:'System',t:'APPROVED',s:'Lines AWAITING_QUOTATION. Remarks editable at any stage → Purchase &amp; Stores notified.'}],
+  [{id:'B5a',k:'state',w:'Per line (advancePRStage)',t:'Quotation route',s:'',ch:['QUOTATION_SUBMITTED','QUOTATION_APPROVED','ORDER_PLACED','GOODS_ARRIVED','QC_PASSED','INWARD_DONE']},{id:'B5b',k:'state',w:'Purchase / Admin',t:'Cash purchase (per line)',s:'Line skips quote/PO; received on a MIR'}],
+  [{id:'B5c',k:'hole',w:'Purchase',t:'record-purchase: type "purchased qty"',s:'PR → COMPLETED with no PO, QC or receipt',b:['R1']},{id:'B5d',k:'side',w:'Raiser / Admin',t:'Close PR at any stage',s:'Live lines CANCELLED, PR forced COMPLETED',b:['R3']}],
+  [{id:'B6',k:'end',w:'System',t:'COMPLETED',s:'All lines inwarded / cancelled / closed'}],
+ ]},
+ {id:'C',c:'#6a3fa0',t:'Quotation → Purchase Order',d:'Purchase collects prices, Admin picks, POs are cut per supplier.',rows:[
+  [{id:'C1',k:'start',w:'Purchase',t:'Build quotation',s:'Per PR, or UNION across ≥ 2 PRs / Material Pool (OPEN → QUOTED → APPROVED)'}],
+  [{id:'C2',k:'gate',w:'Purchase → Admin',t:'Submit to Admin',s:'Every supplier must pass compliance (hard block)'}],
+  [{id:'C3',k:'gate',w:'ADMIN',t:'Select / approve quotation',s:'Selection note required · tier check · compliance re-check · one quote is enough',b:['Q1']},{id:'C3h',k:'side',w:'Admin ↔ Purchase',t:'HOLD → resubmit',s:'Held quote can\'t be approved until resubmitted'}],
+  [{id:'C4',k:'state',w:'System',t:'Draft POs per supplier → PENDING_ACCOUNTING',s:'PR lines → QUOTATION_APPROVED'},{id:'C4r',k:'side',w:'Purchase / Admin',t:'Revoke approval',s:'Only while POs unplaced; drafts deleted, quote back to draft'}],
+  [{id:'C5',k:'gate',w:'Purchase',t:'Type PO number RAPS/PO/&lt;FY&gt;/&lt;n&gt;',s:'No auto numbers. Nothing proceeds unnumbered. Renumber cascades to batches/notes.',b:['Q2']}],
+  [{id:'C6a',k:'state',w:'Purchase',t:'Place order (advance)',s:'48h SLA remark · → ORDERED'},{id:'C6b',k:'state',w:'Purchase',t:'Place on credit',s:'→ CREDIT_PLACED'}],
+  [{id:'C7',k:'state',w:'Purchase',t:'Item tracking',s:'',ch:['WAITING','ORDERED','ON_THE_WAY','RECEIVED']}],
+  [{id:'C8',k:'state',w:'Stores / Admin',t:'Goods arrived + documents',s:'→ QC_PENDING (QC inspection created)',b:['P2']}],
+  [{id:'C9',k:'gate',w:'Stores / Admin',t:'PO inward (only after QC_PASSED)',s:'→ INWARD_DONE or PARTIAL · MIR no. assigned'}],
+  [{id:'C10',k:'end',w:'Purchase / Admin',t:'Close PO → COMPLETED / CLOSED',s:'Blocked while any payment is PENDING / APPROVED'}],
+ ]},
+ {id:'D',c:'#a0522d',t:'Payments',d:'Money out against a PO. Status on the PO is driven from here.',rows:[
+  [{id:'D1',k:'start',w:'Purchase',t:'Payment request',s:'ADVANCE / PARTIAL / FINAL + tax · PO must be numbered · amount ≤ PO total − already paid',b:['P1']}],
+  [{id:'D2',k:'gate',w:'ADMIN',t:'Approve',s:'PENDING → APPROVED',b:['P3']}],
+  [{id:'D3',k:'gate',w:'ACCOUNTING or ADMIN',t:'Mark PAID / reject',s:'Must be approved first',b:['P3']},{id:'D3r',k:'side',w:'Accounts / Admin',t:'REJECTED',s:''}],
+  [{id:'D4',k:'state',w:'System',t:'PO money totals + status',s:'totalPaid / advancePaid updated; PO → ORDERED · ADVANCE_PAID · PAID',b:['P2','P4']}],
+  [{id:'D5',k:'end',w:'System',t:'Fully paid',s:'PO status = PAID (overwrites receiving status)'}],
+ ]},
+ {id:'E',c:'#2e7d32',t:'Receiving · QC · Inward (MIR)',d:'Material Inward Register — the one place goods become stock.',rows:[
+  [{id:'E1',k:'start',w:'Stores',t:'Goods reach the gate → new MIR row',s:'Three ways in: <b>PO receipt</b> (pick an active PO) · <b>cash-purchase lines</b> (bulk) · <b>manual row</b> (must name a unit/dept owner + PR no.)'}],
+  [{id:'E2',k:'state',w:'Stores (+ any unit manager edits)',t:'DRAFT',s:'Qty, batch, expiry editable only in DRAFT; product/supplier/PR no. editable until INWARDED',b:['M2','M4']}],
+  [{id:'E3',k:'state',w:'Stores',t:'QC_REQUESTED',s:'Docs / customer MTC test reports attached'}],
+  [{id:'E4',k:'gate',w:'QC · INWARD_QC · IN_PROCESS_QC · Admin',t:'QC_IN_REVIEW (take review)',s:''}],
+  [{id:'E5a',k:'gate',w:'QC / Admin sign-off',t:'Operator result → QC_PENDING_APPROVAL',s:'Approve → QC_DONE, reject → back'},{id:'E5b',k:'state',w:'QC',t:'QC_DONE',s:'pass / fail'},{id:'E5c',k:'hole',w:'QC · ANY manager · Admin',t:'QC_NOT_REQUIRED (waived)',s:'Any unit\'s lot',b:['M1']}],
+  [{id:'E6s',k:'side',w:'QC / Stores',t:'ON_HOLD · FAILED → NCR → replacement / resend QC',s:''},{id:'E6q',k:'state',w:'QC (PO path)',t:'QCInspection module',s:'PO QC_PENDING → PASSED / FAILED / PARTIAL / ON_HOLD · Stores IIR',b:['M5']}],
+  [{id:'E7',k:'gate',w:'Stores / Admin',t:'Inward',s:'QC cleared + master data complete. Tools &amp; Fixtures, hand tools, machinery skip QC.',b:['M3']}],
+  [{id:'E8',k:'end',w:'System',t:'INWARDED',s:'Stock IN + batch + unit/dept bucket + ledger; PR line → INWARD_DONE'}],
+ ]},
+ {id:'F',c:'#00796b',t:'Stores Issue & Stock',d:'MIV (material issue), transfers, adjustments — stock goes out or moves.',rows:[
+  [{id:'F1',k:'start',w:'Requesters + Planning · Accounting · Finance · Admin',t:'Raise MIV',s:'Optional WO link (no longer mandatory) · R&amp;D flag'}],
+  [{id:'F2',k:'gate',w:'System',t:'Transfer gate',s:'Stock held by another unit/dept → refused; form links to a prefilled transfer'}],
+  [{id:'F3a',k:'state',w:'Stores / Admin',t:'On-site: approve &amp; issue',s:'Issues min(requested, available) → APPROVED / PARTIAL · issue no.',b:['I2']},{id:'F3b',k:'state',w:'Admin → Stores',t:'Offsite unit MIV',s:'Admin approves → offsite gate pass → dispatch → site ack'}],
+  [{id:'F4',k:'state',w:'Stores',t:'Top-up partial / link a PR if short',s:'Issue more when stock lands'}],
+  [{id:'F5',k:'end',w:'Requester',t:'Collect → COLLECTED',s:'Or "kill remaining" closes a PARTIAL'}],
+  [{id:'F6',k:'state',w:'Unit/dept owner → source owner / Admin',t:'Inventory transfer',s:'PENDING → approve (re-checks + moves in one tx) → TRANSFERRED',ok:1}],
+  [{id:'F7',k:'hole',w:'Any rank-3 role',t:'Stock adjustment ± any qty',s:'Accounting, Finance, Supply Chain, Safety, Logistics, HR can do it · no reason · no approval',b:['I1']}],
+  [{id:'F8',k:'end',w:'System',t:'Stock ledger',s:'currentStock · unit / dept buckets · batches (FEFO) · StockMovement IN/OUT/ADJUSTMENT · low-stock alerts'}],
+ ]},
+ {id:'G',c:'#455a64',t:'Gate Passes & Customer FIM',d:'Material physically leaving or entering the gate.',rows:[
+  [{id:'G1',k:'start',w:'Manager · Planning · QC · Stores · Admin',t:'OUTWARD gate pass',s:'LOCAL_JOB (vendor job-work) or OUTSIDE (our other site) · RETURNABLE / NON-RET / DC / INVOICE · no. RAPS/GP/&lt;unit&gt;/&lt;FY&gt;/&lt;n&gt;',b:['I3']}],
+  [{id:'G2',k:'gate',w:'Stores',t:'PENDING_STORE',s:'Edit allowed before approval'}],
+  [{id:'G3',k:'gate',w:'Accounting / Finance',t:'PENDING_ACCOUNTS (OUTSIDE)',s:'Invoice / approve'}],
+  [{id:'G4',k:'gate',w:'Stores',t:'PENDING_STORE_REVIEW',s:'Final review'},{id:'G4r',k:'side',w:'Stage owner',t:'REJECTED',s:'Any pending stage, reason checked'}],
+  [{id:'G5',k:'gate',w:'Logistics',t:'PENDING_LOGISTICS',s:'Assign vehicle/driver · signed PDF on dispatch'}],
+  [{id:'G6',k:'state',w:'Logistics',t:'IN_TRANSIT',s:''}],
+  [{id:'G7a',k:'end',w:'Logistics / Site office',t:'OUTSIDE: arrival ack → CLOSED',s:''},{id:'G7b',k:'end',w:'Stores',t:'Returnable: PENDING_RETURN → RETURNED',s:''}],
+  [{id:'G8',k:'start',w:'Stores / Manager',t:'INWARD gate pass (customer FIM)',s:'PENDING_ACCEPTANCE → Stores accept-inward → ACCEPTED (stock +)',b:['M6']}],
+  [{id:'G9',k:'state',w:'Stores → Unit manager',t:'FIM batch life',s:'Assign unit → unit accept → mark ready → send out → FIM Return (OUTSIDE-kind DC) · return-date reminders'}],
+ ]},
+ {id:'H',c:'#b23a48',t:'Work Orders (Customer Orders)',d:'Customer SO → execution → invoicing → lot closure → payment.',rows:[
+  [{id:'H1',k:'start',w:'Supply Chain / Admin',t:'Log WO from customer SO',s:'Items, qty, PDC, BG &amp; insurance entries'}],
+  [{id:'H2',k:'gate',w:'ADMIN',t:'PENDING_ADMIN → accept',s:''},{id:'H2r',k:'side',w:'Admin',t:'REJECTED',s:''}],
+  [{id:'H3',k:'gate',w:'Assigned unit manager',t:'ADMIN_ACCEPTED → unit accept',s:'48h SLA remark · own unit only'},{id:'H3r',k:'side',w:'Unit → SC/Admin',t:'Unit rejects → ON_HOLD → reassign',s:''}],
+  [{id:'H4',k:'state',w:'Unit',t:'UNIT_ACCEPTED — execution',s:'PDC extensions · scope edits w/ history · PRs &amp; MIVs linked · machines allocated'}],
+  [{id:'H5',k:'state',w:'Manager / Supply Chain',t:'Invoices → IN_PROGRESS → COMPLETED',s:'COMPLETED when delivered ≥ ordered',b:['W1','W2']}],
+  [{id:'H6',k:'state',w:'Unit manager',t:'Closure lot: UNIT_DOCS_PENDING',s:'Lot report + docs'}],
+  [{id:'H7',k:'gate',w:'QC',t:'QC_VERIFIED',s:''},{id:'H7h',k:'side',w:'QC / Finance',t:'ON_HOLD → resubmit',s:''}],
+  [{id:'H8',k:'state',w:'Finance',t:'Invoice Sent + DC Sent → INVOICE_SENT',s:'48h delivery-ack SLA starts'}],
+  [{id:'H9',k:'state',w:'Finance',t:'DELIVERY_ACKNOWLEDGED',s:'45-day payment window · weekly follow-up log',b:['W4']}],
+  [{id:'H10',k:'state',w:'Accounting',t:'PAYMENT_RECEIVED',s:'Lot closed'}],
+  [{id:'H11',k:'end',w:'Supply Chain / Admin',t:'WO CLOSED',s:'All lots paid · short-close = force + reason',b:['W3']}],
+ ]},
+ {id:'I',c:'#5d4037',t:'ION · Machines · Support',d:'Inter-office work, machine shop floor, and the support registers.',rows:[
+  [{id:'I1',k:'start',w:'Manager · Lab · Metrology · NDT · RnD',t:'Inter-Office Note (ION)',s:'To a unit manager (machining) or a lab role (testing)'}],
+  [{id:'I2',k:'gate',w:'Recipient',t:'SENT → WAITING',s:'Unit manager must allocate a machine first'}],
+  [{id:'I3',k:'end',w:'Recipient',t:'WORK_DONE (report no.) → COLLECTED',s:'',b:['O1']}],
+  [{id:'I4',k:'state',w:'Unit managers',t:'Machinery register + allocation',s:'Source WO or ION · SCHEDULED → IN_PROGRESS → COMPLETED · downtime · daily work status'}],
+  [{id:'I5',k:'state',w:'Metrology / QC / Safety',t:'Calibration · MMR · fire extinguishers',s:'Per-FY records, due dates'}],
+  [{id:'I6',k:'state',w:'HR · Managers',t:'HR: employees · skill matrix · training plan → sessions',s:'Attendance grid → month submit (locks)'}],
+  [{id:'I7',k:'state',w:'Logistics',t:'Vehicles · drivers · trips',s:'SCHEDULED → IN_TRANSIT → RETURNED / CANCELLED'}],
+  [{id:'I8',k:'state',w:'QMS · all',t:'QMS/KPI · calendar · messages · notifications',s:'Certifications, documents, supplier performance per FY'}],
+ ]},
+];
+
+// ---------------- EDGES ----------------
+// kind: f = flow, x = cross-chain hand-off, s = side/back, r = loophole/bypass
+const E = [];
+const chain=(...ids)=>{for(let i=0;i<ids.length-1;i++)E.push([ids[i],ids[i+1],'','f'])};
+chain('A1','A2','A3','A4'); chain('A5','A6','A7','A8','A9');
+E.push(['A7b','A8','skips Admin','r']);
+chain('B1','B2a'); E.push(['B1','B2b','','f']); E.push(['B2a','B3','QC ok','f']); chain('B2b','B3','B4','B5a'); E.push(['B3','B3h','hold / reject','s'],['B3h','B2b','resend','s'],['B4','B5b','','f'],['B4','B5c','','r'],['B5a','B6','','f'],['B5b','B6','','f'],['B5c','B6','no goods needed','r'],['B5d','B6','forced','s']);
+chain('C1','C2','C3','C4','C5','C6a','C7','C8','C9','C10'); E.push(['C5','C6b','','f'],['C6b','C7','','f'],['C3','C3h','','s'],['C4','C4r','','s']);
+chain('D1','D2','D3','D4','D5'); E.push(['D3','D3r','','s']);
+chain('E2','E3','E4'); E.push(['E1','E2','','f'],['E4','E5a','operator','f'],['E4','E5b','QC','f'],['E2','E5c','waive','r'],['E5a','E7','','f'],['E5b','E7','','f'],['E5c','E7','no inspection','r'],['E5b','E6s','fail / hold','s'],['E7','E8','','f'],['E6s','E3','retest','s']);
+chain('F1','F2','F3a','F4','F5'); E.push(['F2','F3b','offsite','f'],['F6','F8','','f'],['F7','F8','no approval','r']);
+chain('G1','G2','G3','G4','G5','G6','G7a'); E.push(['G6','G7b','LOCAL_JOB','f'],['G2','G4','LOCAL_JOB','s'],['G4','G4r','','s'],['G8','G9','','f']);
+chain('H1','H2','H3','H4','H5','H6','H7','H8','H9','H10','H11'); E.push(['H1','H2r','','s'],['H3','H3r','','s'],['H3r','H3','reassign','s'],['H7','H7h','','s'],['H3','H5','invoice before unit accept','r']);
+chain('I1','I2','I3');
+// cross-chain
+E.push(
+ ['A4','B1','lines must be catalogued','x'],
+ ['A8','C2','compliance gate','x'],
+ ['A8','C3','re-checked','x'],
+ ['B5a','C1','approved lines','x'],
+ ['C4','B5a','line stages advance','x'],
+ ['B5b','E1','cash lines','x'],
+ ['C6a','D1','pay against PO','x'],
+ ['D4','C8','can overwrite status','r'],
+ ['C8','E6q','QC inspection','x'],
+ ['E6q','C9','QC_PASSED','x'],
+ ['C8','E1','or via register','x'],
+ ['C9','F8','stock +','x'],
+ ['E8','F8','stock + / bucket','x'],
+ ['F2','F6','transfer first','x'],
+ ['F4','B1','short → PR','x'],
+ ['F3b','G1','offsite GP','x'],
+ ['G8','F8','FIM stock +','x'],
+ ['G5','I7','vehicle','x'],
+ ['H4','B1','PR linked to WO','x'],
+ ['H4','F1','MIV linked to WO','x'],
+ ['H4','I4','machines','x'],
+ ['I2','I4','allocation','x'],
+ ['E2','A3','master data incomplete → hold','x'],
+);
+
+// ---------------- FINDINGS ----------------
+const R = [
+ ['X1','c','Plaintext passwords stored and shown','user.routes.js:64, :91, :189 · superadmin.routes.js:1170, :1219','Every non-admin user\'s password is saved in a plainPassword column next to the hash and returned to Admin (GET /users) and SuperAdmin. Anyone who sees that screen, a DB dump or a backup can log in as any user.','Drop the column, never return passwords; use reset-link / temp password.'],
+ ['X2','c','SuperAdmin + Data Editor leave no audit trail','middleware/audit.js (HIDDEN_ROLES skip) · easyEdit.routes.js:517 · dataEditor.routes.js:87','The hidden editor can change PO unit prices, totals, supplier name, PR/MIR/MIV fields and stock, and delete rows from generic tables. None of it is logged, so numbers can be rewritten after approval with zero trace.','Write audit rows for hidden roles too (into a log only SuperAdmin reads) and store before/after values.'],
+ ['S1','c','Anyone can self-approve a supplier','supplier.routes.js:533 (PATCH) + schema :102','The PATCH guard is authorizeMinRole(PURCHASE_OFFICER) — rank 1 — so every role (Lab, NDT, RnD, Metrology, Data Editor…) passes, and the body accepts approvalStatus = APPROVED and approvalDate. The Admin decision step is skipped.','authorize(\'PURCHASE_OFFICER\',\'ADMIN\'); strip approvalStatus/approvalDate from PATCH (only /approval-decision may set them).'],
+ ['S2','c','Rejected / terminated suppliers can still be bought from','utils/quotationHelpers.js:37','The compliance gate only checks the SA/VE PDF and date. A supplier Admin REJECTED or TERMINATED (or never approved) but with an SA on file passes quotation submit, approval and PO creation.','Also require approvalStatus ∈ {APPROVED, CONDITIONAL}.'],
+ ['P1','c','Payments can exceed the PO value','paymentRequest.routes.js:130 and pay at :254','"Remaining" = PO total − totalPaid. Requests still PENDING/APPROVED are not subtracted, and pay never re-checks. Two ₹8L requests on a ₹10L PO both pass and both get paid → ₹16L out.','Subtract open requests when creating; re-check remaining inside the pay transaction.'],
+ ['R1','c','PR marked COMPLETED with no PO, QC or goods','purchaseRequest.routes.js:2461 (record-purchase)','Purchase types a "purchased qty" per line; when it equals approved qty the PR goes COMPLETED. No quotation, PO, payment, QC or MIR is needed. Negative quantities are not rejected. Still wired to a button in PurchaseRequests.jsx:1740.','Delete the endpoint (cash purchase now covers this) or require a linked MIR.'],
+ ['I1','c','Stock adjustment open to Accounting, HR, Logistics…','inventory.routes.js:181','authorizeMinRole(STORE_MANAGER) = rank 3, so Accounting, Finance, Supply Chain, Safety, Logistics, HR can add or remove any quantity. No reason required, no approval, stock can go negative, and unit/dept buckets are not touched — so bucket totals stop matching currentStock.','authorize(\'STORE_MANAGER\',\'ADMIN\'); mandatory reason; Admin approval above a threshold; adjust buckets too.'],
+ ['X3','h','Impersonation is invisible','superadmin.routes.js:1245','SuperAdmin can mint a 7-day access token for any active user. No audit row is written, so every action afterwards looks like the real user did it.','Log impersonation start, stamp the token with impersonatorId, show a banner.'],
+ ['X4','h','Uploaded documents are public','index.js:118 (express.static /uploads)','POs, invoices, quotations, MTCs, specs, signed gate passes are served without login. Anyone with (or guessing) a URL can download them.','Serve uploads through an authenticated route or signed URLs.'],
+ ['X5','h','Logins never expire','utils/jwt.js (refresh has no exp) · user.routes.js:165','Refresh token has no expiry; access token lasts 7 days; changing a password does not end existing sessions. A stolen token lives until manual logout.','Give refresh tokens an expiry; delete Session rows on password change / deactivate.'],
+ ['X6','h','Leaked SSH private key','repo root raps-key.pem (git history)','Server key was pushed to a public repo. Untracked since 5 Jul 2026 but still in history and still the live key.','Rotate the key on the server, purge history (filter-repo), force-push.'],
+ ['S3','h','Supplier SA/VE date can be future-dated','supplier.routes.js:266','Only "is it a date" is checked. Typing a date years ahead keeps the supplier compliant for years without a fresh evaluation.','Reject documentDate > today (and maybe < 2 years ago).'],
+ ['S4','h','Supplier register writable by every role','supplier.routes.js:379, :417, :598, :643, :697, :734, :831','Create supplier, send for approval, re-evaluations, assessment forms, performance ratings all use authorizeMinRole(PURCHASE_OFFICER) = any role.','Explicit list: PURCHASE_OFFICER, ADMIN (+QC for ratings if intended).'],
+ ['P2','h','Payment rewrites PO status backwards','paymentRequest.routes.js:~310','On pay, a fully-paid PO is set to PAID even if it was already GOODS_ARRIVED / QC_PASSED / INWARD_DONE. The order falls out of receiving / QC queues and dashboards.','Keep payment state in its own field; never move logistics status backwards.'],
+ ['P3','h','Admin can approve and pay the same payment','paymentRequest.routes.js:199, :254','ADMIN is in both the approve and the pay guard. One person can push money out alone.','Remove ADMIN from /pay (or block when approvedBy = payer).'],
+ ['R2','h','Admin-approved qty not validated','purchaseRequest.routes.js:2087','Item ids in the body are not checked to belong to this PR, and adminApprovedQty may be above requested, zero or negative. Updates run one by one outside a transaction.','Scope ids to the PR, 0 ≤ approved ≤ requested, wrap in a transaction.'],
+ ['R3','h','Closing a PR orphans live POs','purchaseRequest.routes.js:2603','Raiser (or Admin) can close a PR in ORDER_PLACED / GOODS_ARRIVED. PR becomes COMPLETED and lines CANCELLED while POs, payments and inbound goods carry on with no live PR behind them.','Block close once any line has a placed PO, or require Admin + cancel POs.'],
+ ['Q1','h','One quotation is enough; tier rule is dead code','quotation.routes.js:1312 · utils/approvalTiers.js','No minimum number of competing quotes. The ₹5L tier (Accounting may approve L1) never applies because /select is ADMIN-only.','Require ≥ 3 quotes (or a single-source reason); delete or wire the tier logic.'],
+ ['M1','h','QC waived by any unit manager, on any unit\'s lot','materialInward.routes.js:36, :1658','QC_WAIVE_ROLES includes MANAGER without a unit check. A manager can mark another unit\'s receipt "QC not required"; only the reason\'s wording is checked.','Manager may waive only lots issued to their unit; notify QC on every waiver.'],
+ ['M2','h','Material swapped after QC passed','materialInward.routes.js:1388','Until INWARDED, Stores or any manager can change productId / supplier / PR no. on a non-PO row. QC passes material X, the row is then edited to Y and inwarded as Y. Logged in editHistory, not blocked.','Freeze product & supplier once QC has started; re-QC if changed.'],
+ ['M3','h','Whole categories skip QC','materialInward.routes.js:2203','Tools & Fixtures, hand tools and machinery inward without QC. Combined with M2 (switch the product into one of these categories) any lot can skip QC.','Keep the exemption but block category/product changes on QC-requested rows.'],
+ ['I3','h','Outward gate pass never reduces stock','gatepass.routes.js (only increments)','Material can leave the plant on a gate pass while stock stays the same unless someone separately raises a MIV. Returnables that never return are invisible in stock.','Require a MIV / stock deduction for non-returnable outward items, or reserve stock for returnables.'],
+ ['W1','h','Unit acceptance can be skipped','workOrder.routes.js:1497','Invoices are accepted while the WO is ADMIN_ACCEPTED, so Supply Chain can bill and complete a WO the unit never accepted.','Allow invoices only from UNIT_ACCEPTED / IN_PROGRESS.'],
+ ['W2','h','Delivered qty can be typed over','workOrder.routes.js:1397','Planning / Supply Chain / Admin set deliveredQty to any number ≥ 0 — no cap at order qty, no invoice needed. It drives COMPLETED and unlocks closing.','Derive delivered from invoices, or cap and require a reason.'],
+ ['M4','m','Any manager edits any unit\'s receipts','materialInward.routes.js:59','canEditInwardRow lets every MANAGER edit every MIR row across units.','Limit to own-unit rows (Stores keeps full edit).'],
+ ['M5','m','Two separate QC systems','qcInspection.routes.js vs materialInward review','PO goods go through the QCInspection module (PO → QC_PASSED → PO inward) while MIR has its own review. The same lot can be cleared in one and pending in the other; QC stats don\'t match.','Pick one (MIR) and route PO receipts through it.'],
+ ['M6','m','Customer FIM counted as company stock','gatepass.routes.js:1683','Accepting an inward gate pass increments the same Product.currentStock as purchased stock, so customer property shows up in stock and valuation.','Keep FIM in its own stock bucket / flag.'],
+ ['I2','m','MIV issue can over-issue under load','request.routes.js ~:640 / :251','Available qty is read, then decremented without a guard. Two issues at the same moment can both take the last units → negative stock.','Conditional decrement (where stock ≥ qty) inside the transaction.'],
+ ['P4','m','Payment totals can lose an update','paymentRequest.routes.js:303','totalPaid is computed from the order read before the transaction. Two pays at once → one is lost.','Use { increment } on totalPaid / advancePaid.'],
+ ['W3','m','Short-close by Supply Chain alone','workOrder.routes.js:1553','force:true + any reason closes a WO with undelivered quantity, no Admin sign-off.','Require Admin for short-close.'],
+ ['W4','m','Delivery ack needs no proof','workOrder.routes.js:2115','A click by Finance moves the lot to DELIVERY_ACKNOWLEDGED and starts the 45-day payment clock; no signed DC / customer ack has to be attached.','Require a signed-DC doc on the closure before ack.'],
+ ['X7','m','Weak password rule','user.routes.js:172','Minimum 6 characters, nothing else.','10+ chars, block common passwords.'],
+ ['X8','m','One SuperAdmin = total, invisible control','middleware/rbac.js','SUPERADMIN skips every authorize(); with X2 and X3 a single account can do and undo anything unseen.','Two-person rule for destructive actions; alerts on SuperAdmin writes.'],
+ ['Q2','l','Manual / re-editable PO numbers','purchaseOrder.routes.js:2130, :2273','PO numbers are typed by Purchase and can be renumbered later (cascades). Temporary power has no end date.','Add an expiry or Admin approval for renumbering.'],
+ ['O1','l','ION "collected" by the worker','ion.routes.js:273','The recipient who did the job also marks it COLLECTED; the requester never confirms receipt.','Let only the creator mark COLLECTED.'],
+ ['D1','l','Schema deployed with db push','deploy/deploy.sh','prisma db push instead of migrate deploy; a migration file is currently modified in git. Risk of drift / data loss on column changes.','Move to migrate deploy once the baseline is clean.'],
+];
+
+// ---------------- RENDER ----------------
+const sevClass={c:'',h:'h',m:'m',l:'l'};
+const sevOf={};R.forEach(r=>sevOf[r[0]]=r[1]);
+const NODE={};const ROW={};const LANECOL={};
+L.forEach(ln=>{LANECOL[ln.id]=ln.c;ln.rows.forEach((row,ri)=>row.forEach(n=>{NODE[n.id]=n;ROW[n.id]=ri}))});
+const plain=s=>(s||'').replace(/<[^>]+>/g,'').replace(/&amp;/g,'&').replace(/&lt;/g,'<').replace(/&gt;/g,'>');
+const short=(s,n)=>{s=plain(s);return s.length>n?s.slice(0,n-1)+'…':s};
+const lanesEl=document.getElementById('lanes');
+L.forEach(ln=>{
+ const d=document.createElement('div');d.className='lane';
+ let h=`<div class="lane-h" style="background:${ln.c}"><div class="n">CHAIN ${ln.id}</div><div class="t">${ln.t}</div><div class="d">${ln.d}</div></div><div class="lane-b" style="background:${ln.c}10">`;
+ ln.rows.forEach(row=>{
+  h+='<div class="row">';
+  row.forEach(n=>{
+   const b=(n.b||[]).map(x=>`<span class="bd ${sevClass[sevOf[x]]||''}">${x}</span>`).join('');
+   const ch=n.ch?`<div class="chips">${n.ch.map(c=>`<span class="chip">${c}</span>`).join('')}</div>`:'';
+   h+=`<div class="node ${n.k}${n.ok?' ok':''}" id="${n.id}"><span class="nid" style="background:${ln.c}">${n.id}</span>${b?`<div class="badges">${b}</div>`:''}<div class="who">${n.w}</div><div class="t">${n.t}</div>${n.s?`<div class="s">${n.s}</div>`:''}${ch}<div class="jumps"></div></div>`;
+  });
+  h+='</div>';
+ });
+ h+='</div>';d.innerHTML=h;lanesEl.appendChild(d);
+});
+const reg=document.getElementById('reg');
+const order={c:0,h:1,m:2,l:3};
+R.slice().sort((a,b)=>order[a[1]]-order[b[1]]).forEach(r=>{
+ const lab={c:'CRITICAL',h:'HIGH',m:'MEDIUM',l:'LOW'}[r[1]];
+ reg.insertAdjacentHTML('beforeend',`<div class="card ${r[1]}"><div class="hd"><span class="id">${r[0]}</span><span class="sv">${lab}</span></div><div class="tt">${r[2]}</div><div class="wh">${r[3]}</div><p>${r[4]}</p><p class="fx"><b>Fix:</b> ${r[5]}</p></div>`);
+});
+document.getElementById('nC').textContent=R.filter(r=>r[1]==='c').length;
+document.getElementById('nH').textContent=R.filter(r=>r[1]==='h').length;
+document.getElementById('nM').textContent=R.filter(r=>r[1]==='m'||r[1]==='l').length;
+
+// ---------------- EDGES ----------------
+const wrap=document.getElementById('wrap'),svg=document.getElementById('edges');
+const COL={f:'#3d4654',x:'#1f5fa8',s:'#6b7280',r:'#c62828'};
+const KINDTXT={f:'next',x:'hand-off',s:'side/back',r:'bypass'};
+const box=id=>{const e=document.getElementById(id);const wr=wrap.getBoundingClientRect();const r=e.getBoundingClientRect();return{l:r.left-wr.left,t:r.top-wr.top,r:r.right-wr.left,b:r.bottom-wr.top,cx:(r.left+r.right)/2-wr.left,cy:(r.top+r.bottom)/2-wr.top}};
+const laneIdx=id=>L.findIndex(l=>l.id===id[0]);
+function geom(a,b){
+ const A=box(a),B=box(b);let d;
+ const same=a[0]===b[0];
+ if(same && B.t>A.b-2){const x1=A.cx,y1=A.b,x2=B.cx,y2=B.t,ym=(y1+y2)/2;d=Math.abs(x1-x2)<4?`M${x1},${y1}L${x2},${y2}`:`M${x1},${y1}C${x1},${ym} ${x2},${ym} ${x2},${y2}`}
+ else if(same && Math.abs(A.cy-B.cy)<40){const left=A.cx<B.cx;d=`M${left?A.r:A.l},${A.cy}L${left?B.l:B.r},${A.cy}`}
+ else if(same){return null}
+ else{const right=laneIdx(b)>laneIdx(a);const x1=right?A.r:A.l,x2=right?B.l:B.r,y1=A.cy,y2=B.cy;const dx=Math.max(90,Math.abs(x2-x1)*0.45)*(right?1:-1);d=`M${x1},${y1}C${x1+dx},${y1} ${x2-dx},${y2} ${x2},${y2}`}
+ return d;
+}
+const tmp=document.createElementNS('http://www.w3.org/2000/svg','path');svg.appendChild(tmp);
+function hitsCard(d,a,b){
+ tmp.setAttribute('d',d);const len=tmp.getTotalLength();
+ const rects=[...document.querySelectorAll('.node,.lane-h')].filter(n=>n.id!==a&&n.id!==b).map(n=>{const wr=wrap.getBoundingClientRect();const r=n.getBoundingClientRect();return{l:r.left-wr.left-6,t:r.top-wr.top-6,r:r.right-wr.left+6,b:r.bottom-wr.top+6}});
+ for(let i=1;i<80;i++){const p=tmp.getPointAtLength(len*i/80);if(rects.some(r=>p.x>r.l&&p.x<r.r&&p.y>r.t&&p.y<r.b))return true}
+ return false;
+}
+// Decide which links become jump tags (any link that would pass behind a card). Repeat until stable.
+const asJump=new Set();
+for(let it=0;it<6;it++){
+ let changed=false;
+ E.forEach((e,i)=>{if(asJump.has(i))return;const d=geom(e[0],e[1]);if(!d||hitsCard(d,e[0],e[1])){asJump.add(i);changed=true}});
+ // render jump tags so layout reflects them
+ document.querySelectorAll('.jumps').forEach(j=>j.innerHTML='');
+ E.forEach((e,i)=>{if(!asJump.has(i))return;const [a,b,lab,k]=e;
+  const out=document.querySelector(`#${a} .jumps`),inn=document.querySelector(`#${b} .jumps`);
+  const tgt=NODE[b],src=NODE[a];
+  out.insertAdjacentHTML('beforeend',`<div class="jmp ${k}"><span class="arr">➜</span><span class="tag" style="background:${LANECOL[b[0]]}">${b}</span><span class="jt">${short(tgt.t,34)}${lab?` <i>· ${lab}</i>`:''}</span></div>`);
+  inn.insertAdjacentHTML('beforeend',`<div class="jmp ${k} in"><span class="arr">⬅</span><span class="tag" style="background:${LANECOL[a[0]]}">${a}</span><span class="jt">from ${short(src.t,30)}${lab?` <i>· ${lab}</i>`:''}</span></div>`);
+ });
+ if(!changed)break;
+}
+svg.removeChild(tmp);
+const W=wrap.scrollWidth,H=wrap.scrollHeight;
+svg.setAttribute('width',W);svg.setAttribute('height',H);svg.setAttribute('viewBox',`0 0 ${W} ${H}`);
+let defs='<defs>';for(const k in COL)defs+=`<marker id="m${k}" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0,0L10,5L0,10z" fill="${COL[k]}"/></marker>`;defs+='</defs>';
+let paths='';const labels=[];
+E.forEach((e,i)=>{if(asJump.has(i))return;const [a,b,lab,k]=e;const d=geom(a,b);
+ const dash=(k==='s'||k==='r')?' stroke-dasharray="14 9"':'';
+ paths+=`<path d="${d}" fill="none" stroke="#fff" stroke-width="9" stroke-opacity="0.9"/><path d="${d}" fill="none" stroke="${COL[k]}" stroke-width="${k==='x'||k==='r'?4.5:3.5}"${dash} marker-end="url(#m${k})"/>`;
+ if(lab)labels.push({d,t:lab,c:COL[k]});
+});
+svg.innerHTML=defs+paths;
+// labels: place on the line, never on a card
+const nodeRects=[...document.querySelectorAll('.node,.lane-h,.panel')].map(n=>{const wr=wrap.getBoundingClientRect();const r=n.getBoundingClientRect();return{l:r.left-wr.left,t:r.top-wr.top,r:r.right-wr.left,b:r.bottom-wr.top}});
+const placed=[];const hit=(a,b)=>a.l<b.r&&a.r>b.l&&a.t<b.b&&a.b>b.t;
+const pp=document.createElementNS('http://www.w3.org/2000/svg','path');svg.appendChild(pp);
+labels.forEach(l=>{
+ const e=document.createElement('div');e.className='elabel';e.style.color=l.c;e.style.borderColor=l.c;e.textContent=l.t;wrap.appendChild(e);
+ const w=e.offsetWidth+8,h=e.offsetHeight+6;pp.setAttribute('d',l.d);const len=pp.getTotalLength();
+ let best=pp.getPointAtLength(len*0.5);
+ for(const f of [0.5,0.4,0.6,0.3,0.7,0.2,0.8]){const pt=pp.getPointAtLength(len*f);const r={l:pt.x-w/2,r:pt.x+w/2,t:pt.y-h/2,b:pt.y+h/2};
+  if(!nodeRects.some(n=>hit(n,r))&&!placed.some(n=>hit(n,r))){best=pt;placed.push(r);break}}
+ e.style.left=best.x+'px';e.style.top=best.y+'px';
+});
+svg.removeChild(pp);
+const st=document.createElement('style');st.textContent=`@page{size:${W}px ${H+60}px;margin:0} html,body{height:${H}px;overflow:hidden}`;document.head.appendChild(st);
+</script>
+</body></html>

@@ -1,4 +1,5 @@
 const express = require('express');
+const { findActiveTwin } = require('../utils/productResolve');
 const path = require('path');
 const fs = require('fs');
 const { z } = require('zod');
@@ -1343,9 +1344,7 @@ router.put('/:id/inward', authenticate, authorize('STORE_MANAGER', 'ADMIN'), asy
         }
 
         if (!productId) {
-          const existing = await tx.product.findFirst({
-            where: { name: { equals: orderItem.productName, mode: 'insensitive' }, isActive: true },
-          });
+          const existing = await findActiveTwin(tx, orderItem.productName);
           if (existing) productId = existing.id;
         }
 

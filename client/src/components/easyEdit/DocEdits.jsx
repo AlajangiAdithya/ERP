@@ -1,11 +1,12 @@
 // Easy-edit screens for the documents: Purchase Requests, Purchase Orders,
 // Material Inward entries and MIVs. Each list shows the same main columns as the
 // real page; tapping a row opens a plain form with only the fields people see.
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
+import api from '../../api/axios';
 import Badge from '../ui/Badge';
 import { formatDate } from '../../utils/formatters';
 import {
-  EasyList, EditorShell, Field, Cell, LinesTable, Td, Section, toDateInput, toNum, numOrZero,
+  EasyList, EditorShell, Field, Cell, LinesTable, Td, Section, toDateInput, toNum, numOrZero, EASY_API,
 } from './kit';
 
 const pretty = (s) => (s ? String(s).replace(/_/g, ' ').toLowerCase().replace(/^\w/, (c) => c.toUpperCase()) : '-');
@@ -18,6 +19,36 @@ const itemsSummary = (names) => {
 
 // ═════════════════════════════ Purchase Requests ═════════════════════════════
 
+// Material code box for a PR line: type a code or name, pick from Master Data.
+// Picking a different code moves the line (and its quote / PO / pending inward
+// rows) to that material.
+function MaterialCodeCell({ value, onChange, onMatch, listId }) {
+  const [options, setOptions] = useState([]);
+  useEffect(() => {
+    const q = (value || '').trim();
+    if (!q) { setOptions([]); onMatch(null); return undefined; }
+    const t = setTimeout(() => {
+      api.get(`${EASY_API}/materials`, { params: { q } })
+        .then(({ data }) => {
+          const rows = data?.rows ?? [];
+          setOptions(rows);
+          onMatch(rows.find((r) => r.code === q) || null);
+        })
+        .catch(() => { setOptions([]); onMatch(null); });
+    }, 250);
+    return () => clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [value]);
+  return (
+    <>
+      <Cell value={value} onChange={onChange} list={listId} placeholder="Code" />
+      <datalist id={listId}>
+        {options.map((o) => <option key={o.id} value={o.code}>{`${o.name} (${o.unit})`}</option>)}
+      </datalist>
+    </>
+  );
+}
+
 function PrEditor({ row, onClose, onSaved }) {
   const [h, setH] = useState(null);
   const [items, setItems] = useState([]);
@@ -26,6 +57,10 @@ function PrEditor({ row, onClose, onSaved }) {
     setH({ requestNumber: pr.requestNumber || '', notes: pr.notes || '' });
     setItems(pr.items.map((i) => ({
       ...i,
+      origCode: i.product ? (i.product.materialCode || i.product.sku || '') : '',
+      codeE: i.product ? (i.product.materialCode || i.product.sku || '') : '',
+      nameE: i.productName || '',
+      codeMatch: null,
       requestedQtyE: String(i.requestedQty ?? ''),
       adminApprovedQtyE: i.adminApprovedQty == null ? '' : String(i.adminApprovedQty),
       productUnitE: i.productUnit || '',
@@ -42,13 +77,22 @@ function PrEditor({ row, onClose, onSaved }) {
       title={`Edit PR - ${row.requestNumber}`}
       path="prs" id={row.id}
       onClose={onClose} onSaved={onSaved} onLoaded={onLoaded}
-      note="A new PR number is also changed on inward entries and stock records that mention it. To change a material's name, edit it under Stock Details."
-      validate={() => (!h.requestNumber.trim() ? 'PR number is required' : items.some((i) => !i.productUnitE.trim()) ? 'UOM is required on every line' : '')}
+      note="A new PR number is also changed on inward entries and stock records that mention it. Material Code: pick another code to move this line - with its quotation, PO line and any entry still waiting to be inwarded - onto that material, so it comes IN under that code. Material Name: renames the material itself everywhere (every PR, PO, inward entry and stock)."
+      validate={() => {
+        if (!h.requestNumber.trim()) return 'PR number is required';
+        if (items.some((i) => !i.productUnitE.trim())) return 'UOM is required on every line';
+        if (items.some((i) => !i.nameE.trim())) return 'Material name is required on every line';
+        const bad = items.find((i) => i.codeE.trim() && i.codeE.trim() !== i.origCode && !i.codeMatch);
+        if (bad) return `No material with code "${bad.codeE.trim()}" - pick one from the list`;
+        return '';
+      }}
       buildPayload={() => ({
         requestNumber: h.requestNumber.trim(),
         notes: h.notes.trim() || null,
         items: items.map((i) => ({
           id: i.id,
+          materialCode: i.codeE.trim() || null,
+          productName: i.nameE.trim(),
           requestedQty: numOrZero(i.requestedQtyE),
           adminApprovedQty: toNum(i.adminApprovedQtyE),
           productUnit: i.productUnitE.trim(),
@@ -71,10 +115,31 @@ function PrEditor({ row, onClose, onSaved }) {
             </div>
           </Section>
           <Section title="Materials">
-            <LinesTable headers={['Material', 'Requested', 'Approved', 'UOM', 'Required by', 'Purpose', 'Specification', 'Remarks']}>
-              {items.map((i) => (
+            <LinesTable headers={['Material Code', 'Material Name', 'Requested', 'Approved', 'UOM', 'Required by', 'Purpose', 'Specification', 'Remarks']}>
+              {items.map((i) => {
+                const switching = i.codeE.trim() !== i.origCode && i.codeE.trim() !== '';
+                return (
                 <tr key={i.id}>
-                  <Td className="font-medium text-gray-800 min-w-[160px]">{i.productName}</Td>
+                  <Td className="min-w-[110px]">
+                    <MaterialCodeCell
+                      listId={`pr-code-${i.id}`}
+                      value={i.codeE}
+                      onChange={(v) => setItem(i.id, { codeE: v })}
+                      onMatch={(m) => setItem(i.id, { codeMatch: m })}
+                    />
+                    {i.product && !i.product.isActive && !switching && (
+                      <span className="block text-[10px] text-amber-700 mt-0.5">Deleted from Master Data</span>
+                    )}
+                  </Td>
+                  <Td className="min-w-[200px]">
+                    {switching ? (
+                      <span className={`block text-xs pt-1.5 ${i.codeMatch ? 'text-green-800' : 'text-brand-red'}`}>
+                        {i.codeMatch ? `→ ${i.codeMatch.name} (${i.codeMatch.unit})` : 'Code not found'}
+                      </span>
+                    ) : (
+                      <Cell value={i.nameE} onChange={(v) => setItem(i.id, { nameE: v })} />
+                    )}
+                  </Td>
                   <Td><Cell type="number" value={i.requestedQtyE} onChange={(v) => setItem(i.id, { requestedQtyE: v })} /></Td>
                   <Td><Cell type="number" value={i.adminApprovedQtyE} onChange={(v) => setItem(i.id, { adminApprovedQtyE: v })} placeholder="-" /></Td>
                   <Td><Cell value={i.productUnitE} onChange={(v) => setItem(i.id, { productUnitE: v })} /></Td>
@@ -83,7 +148,8 @@ function PrEditor({ row, onClose, onSaved }) {
                   <Td><Cell value={i.specE} onChange={(v) => setItem(i.id, { specE: v })} /></Td>
                   <Td><Cell value={i.remarksE} onChange={(v) => setItem(i.id, { remarksE: v })} /></Td>
                 </tr>
-              ))}
+                );
+              })}
             </LinesTable>
           </Section>
         </>

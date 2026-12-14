@@ -8,6 +8,12 @@ const {
 } = require('../middleware/rbac');
 const { auditLog } = require('../middleware/audit');
 const { msdsUpload, prSpecsUpload, publicUrlFor } = require('../middleware/upload');
+const { findActiveTwin, normalizeProductName } = require('../utils/productResolve');
+
+// Names are compared ignoring case / spaces / punctuation, so "Araldite AV 138M"
+// and "ARALDITE AV 138 M" can no longer become two materials with two codes.
+const duplicateNameError = (twin) =>
+  `"${twin.name}" is already in Master Data (code ${twin.materialCode || twin.sku}). Use that material instead of adding it again.`;
 const {
   paginate, normalizeMaterialType, MATERIAL_TYPES, MATERIAL_CATEGORIES,
   codeRangeFor, nextMaterialCode, formatCodeRange,
@@ -1008,6 +1014,8 @@ router.post('/', authenticate, authorizeProductCreate, auditLog('CREATE', 'Produ
   try {
     const data = productSchema.parse(req.body);
     const category = normalizeMaterialType(data.category);
+    const twin = await findActiveTwin(prisma, data.name);
+    if (twin) return res.status(409).json({ error: duplicateNameError(twin) });
     const product = await prisma.product.create({
       // Created from the Master Data screen → master data is being added now.
       data: { ...data, sku: data.materialCode, category, masterDataComplete: true, createdById: req.user.id },
@@ -1055,6 +1063,14 @@ router.post('/bulk', authenticate, authorizeProductCreate, auditLog('CREATE', 'P
 
     // Duplicate ID numbers - catch within the batch and against existing stock
     // up front so the message can name them (the DB unique error can't).
+    const nameKeys = parsed.map((p) => normalizeProductName(p.name));
+    const dupNameIdx = nameKeys.findIndex((k, i) => k && nameKeys.indexOf(k) !== i);
+    if (dupNameIdx !== -1) return res.status(409).json({ error: `"${parsed[dupNameIdx].name}" is repeated in the list` });
+    for (const p of parsed) {
+      const twin = await findActiveTwin(prisma, p.name);
+      if (twin) return res.status(409).json({ error: duplicateNameError(twin) });
+    }
+
     const codes = parsed.map((p) => p.materialCode);
     const dupInBatch = codes.find((c, i) => codes.indexOf(c) !== i);
     if (dupInBatch) return res.status(409).json({ error: `Material code "${dupInBatch}" is repeated in the list` });
@@ -1279,7 +1295,7 @@ router.delete('/:id', authenticate, authorizeProductMaster, auditLog('DELETE', '
       });
       return res.json({
         deleted: false,
-        message: `"${product.name}" is used elsewhere, so it was deactivated instead of deleted - it is hidden from every picker and list, and the documents that reference it are unchanged.`,
+        message: `"${product.name}" is used elsewhere, so it was deactivated instead of deleted - it is hidden from every picker and list, and the documents that reference it are unchanged. If an open PR / PO for it is received later, it moves to the same-named live material or comes back under Master Data → Needs master data.`,
         usage: { counts: usage.counts, referenced: usage.referenced, hasStock: usage.hasStock },
         product,
       });

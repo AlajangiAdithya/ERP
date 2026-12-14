@@ -9,6 +9,7 @@ const {
 const { qcDocsUpload, publicUrlFor } = require('../middleware/upload');
 const { validateReason } = require('../utils/reasonValidation');
 const { syncPRStatusAfterChange } = require('../utils/prClosure');
+const { resolveLineProduct, findActiveTwin } = require('../utils/productResolve');
 
 const router = express.Router();
 
@@ -997,6 +998,14 @@ router.post('/', authenticate, requireInwardWrite, async (req, res) => {
         data.uom = item.productUnit;
         data.materialType = materialTypeForPoItem(po, item) || data.materialType;
         data.productId = item.productId || null;
+        // The PO line may name a material deleted from Master Data since the
+        // order was placed - point the receipt at its live twin / revived entry.
+        if (data.productId) {
+          const { product } = await resolveLineProduct(prisma, data.productId, {
+            name: item.productName, unit: item.productUnit, category: data.materialType,
+          });
+          data.productId = product?.id || null;
+        }
       }
     } else {
       // Direct / cash purchase - Stores chooses where the material is bound
@@ -1010,11 +1019,14 @@ router.post('/', authenticate, requireInwardWrite, async (req, res) => {
       // Master-data gate: the material is a catalogue pick, never free text, and
       // its name / UOM / category are taken from there.
       if (!data.productId) return res.status(400).json({ error: MASTER_DATA_REQUIRED_ERROR });
-      const prod = await prisma.product.findFirst({
-        where: { id: data.productId, isActive: true },
-        select: { id: true, name: true, unit: true, category: true },
+      // A PR line raised before its material was deleted still carries the old
+      // id - resolve it (live twin, or revived as "needs master data") instead
+      // of refusing the receipt.
+      const { product: prod } = await resolveLineProduct(prisma, data.productId, {
+        name: data.itemDescription, unit: data.uom, category: data.materialType,
       });
       if (!prod) return res.status(400).json({ error: 'That material is no longer in Master Data. Pick it again from the catalogue.' });
+      data.productId = prod.id;
       data.itemDescription = prod.name;
       data.uom = prod.unit || null;
       data.materialType = prod.category || null;
@@ -1075,6 +1087,9 @@ router.post('/bulk', authenticate, requireInwardWrite, async (req, res) => {
       if (!qty || qty <= 0) return res.status(400).json({ error: `Enter a received quantity for ${item.productName}` });
 
       const { prNumbers, issuedToUnitId, issuedToDept, issuedToLabel, indenterId, indenterName, unitAllocations } = issuedToForItem(po, item);
+      const { product: lineProduct } = await resolveLineProduct(prisma, item.productId, {
+        name: item.productName, unit: item.productUnit, category: materialTypeForPoItem(po, item),
+      });
       lot += 1;
       const row = await withDocRetry(async () => {
         const mirNo = await generateMirForDate(prisma, header.inwardDate);
@@ -1089,7 +1104,7 @@ router.post('/bulk', authenticate, requireInwardWrite, async (req, res) => {
             uom: item.productUnit,
             materialType: materialTypeForPoItem(po, item),
             qtyReceived: qty,
-            productId: item.productId || null,
+            productId: lineProduct?.id || null,
             issuedToUnitId, issuedToDept, issuedToLabel, indenterId, indenterName, unitAllocations,
             batchNo: ln.batchNo?.trim() || null,
             dateOfExpiry: ln.dateOfExpiry ? new Date(ln.dateOfExpiry) : null,
@@ -1143,6 +1158,23 @@ router.post('/cash-bulk', authenticate, requireInwardWrite, async (req, res) => 
         error: `${label ? `"${label}"` : 'One of the items'} is not in Master Data. Only materials that are already in Master Data can be received - ask Admin, QC or a unit manager to add it first.`,
       });
     }
+
+    // A row pre-filled from an old PR line can carry a material deleted from
+    // Master Data since - swap it for its live twin, or revive it as "needs
+    // master data" (the inward hold then applies), rather than refusing it.
+    // `resolvedIds` remembers old → new so the PR-line match below still holds.
+    const resolvedIds = {};
+    const resolveId = async (id, it = {}) => {
+      if (!id) return id;
+      if (!(id in resolvedIds)) {
+        const { product } = await resolveLineProduct(prisma, id, {
+          name: (it.itemDescription || '').trim(), unit: (it.uom || '').trim(), category: it.materialType || null,
+        });
+        resolvedIds[id] = product?.id || id;
+      }
+      return resolvedIds[id];
+    };
+    for (const it of items) it.productId = await resolveId(it.productId, it);
 
     // Resolve linked products once → trusted name / UOM / category snapshots.
     const productIds = [...new Set(items.map((it) => it.productId))];
@@ -1221,7 +1253,8 @@ router.post('/cash-bulk', authenticate, requireInwardWrite, async (req, res) => 
         }
         // Only enforced when the PR line names a catalogue material - a free-text
         // line (Tools & Fixtures) has no productId to compare against.
-        if (prItem.productId && it.productId && prItem.productId !== it.productId) {
+        const prLineProductId = await resolveId(prItem.productId, { itemDescription: prItem.productName });
+        if (prLineProductId && it.productId && prLineProductId !== it.productId) {
           return res.status(400).json({
             error: `The material on this row does not match the PR line it is ticked against ("${prItem.productName}"). Untick that line and tick the right one.`,
           });
@@ -1272,7 +1305,7 @@ router.post('/cash-bulk', authenticate, requireInwardWrite, async (req, res) => 
       // line for the same product so an older client still links correctly.
       const linkedPrItem = cashPr
         ? (cashPrItems.find((p) => p.id === it.purchaseRequestItemId)
-          || cashPrItems.find((p) => p.productId && p.productId === it.productId
+          || cashPrItems.find((p) => p.productId && (resolvedIds[p.productId] || p.productId) === it.productId
             && p.itemQuotationStatus === 'CASH_PURCHASE' && p.itemStatus !== 'RECEIVED'))
         : null;
 
@@ -2165,6 +2198,21 @@ router.post('/:id/inward', authenticate, requireInwardWrite, async (req, res) =>
     // Linked product (if any) drives the Tools & Fixtures fast-path + master-data gate.
     let product = row.productId ? await prisma.product.findUnique({ where: { id: row.productId } }) : null;
 
+    // The row's material was deleted from Master Data after the row was made.
+    // Inwarding into it would put the stock on a material hidden from every
+    // list. Move the row to the live twin, or revive the material as "needs
+    // master data" so it reappears on Master Data and the hold below applies.
+    if (product && !product.isActive && !product.isCustomerProperty) {
+      const resolved = await resolveLineProduct(prisma, product.id, {
+        name: row.itemDescription, unit: row.uom, category: normalizeMaterialType(row.materialType),
+      });
+      if (resolved.product && resolved.product.id !== row.productId) {
+        await prisma.materialInwardRegister.update({ where: { id: row.id }, data: { productId: resolved.product.id } });
+        row.productId = resolved.product.id;
+      }
+      product = resolved.product || product;
+    }
+
     // Free-text inward with no linked product (a "New item" cash purchase, etc.):
     // create - or reuse - a product master entry now so the received qty actually
     // lands in inventory instead of being recorded and then lost. Mirrors the
@@ -2172,9 +2220,8 @@ router.post('/:id/inward', authenticate, requireInwardWrite, async (req, res) =>
     // gate (Stores already has the goods in hand); it can be enriched later.
     if (!product && (row.itemDescription || '').trim()) {
       const name = row.itemDescription.trim();
-      product = await prisma.product.findFirst({
-        where: { isActive: true, name: { equals: name, mode: 'insensitive' } },
-      });
+      // Match ignoring case / spacing so "AV 138M" and "AV 138 M" don't fork.
+      product = await findActiveTwin(prisma, name);
       if (!product) {
         const category = normalizeMaterialType(row.materialType);
         product = await withDocRetry(async () => {
