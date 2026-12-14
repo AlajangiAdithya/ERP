@@ -231,6 +231,48 @@ const FIM_SENDABLE_INCLUDE = {
   },
 };
 
+// FIM lines this user may send out right now, by batch id. Re-runs the
+// fimSendableWhere relevance filter, so a stale or foreign id simply drops out.
+// Returns { batches } or { error } - shared by Outside create (FIM rows) and
+// /fim-send-out so both apply the same rules.
+const loadSendableFim = async (user, rawIds) => {
+  const ids = [...new Set((rawIds || []).filter((x) => typeof x === 'string' && x))];
+  if (!ids.length) return { error: 'Pick at least one FIM line to send out' };
+  const where = fimSendableWhere(user);
+  if (!where) return { error: 'You have no FIM you can send out', status: 403 };
+  const batches = await prisma.productBatch.findMany({
+    where: { ...where, id: { in: ids } },
+    include: FIM_RETURN_BATCH_INCLUDE,
+  });
+  if (batches.length !== ids.length) {
+    return {
+      error: 'Some picked FIM lines can no longer be sent out by you (already on a return pass, not accepted, or not marked ready). Reopen the form and pick again.',
+    };
+  }
+  const customers = new Set(batches.map((b) => (b.sourceInwardGatePass.customerName || '').trim().toLowerCase()));
+  if (customers.size > 1) {
+    return { error: 'One gate pass can only return FIM to one customer - pick FIM from a single customer' };
+  }
+  return { batches };
+};
+
+const fimRefOf = (b) => b.sourceInwardGatePass.fimNumber || b.sourceInwardGatePass.passNumber;
+
+// Raising a pass that carries a FIM is the unit declaring it ready (only
+// Manager / Admin ever reach here with an unmarked batch - see fimSendableWhere).
+const markFimReady = async (db, batches, userId, now = new Date()) => {
+  const unmarked = batches.filter((b) => !b.readyToSendOutAt).map((b) => b.id);
+  if (!unmarked.length) return;
+  await db.productBatch.updateMany({
+    where: { id: { in: unmarked }, readyToSendOutAt: null },
+    data: {
+      readyToSendOutAt: now,
+      readyToSendOutById: userId,
+      readyToSendOutNote: 'Marked ready by raising the FIM return gate pass',
+    },
+  });
+};
+
 // GET /api/gatepasses/fim-sendable - the FIM lines this user can put on a
 // return gate pass right now (see fimSendableWhere). Must stay above GET /:id.
 router.get('/fim-sendable', authenticate, async (req, res) => {
@@ -382,27 +424,54 @@ router.post('/', authenticate, authorize('MANAGER', 'STORE_MANAGER', 'ADMIN', 'P
       }
     }
 
-    // For OUTWARD delivery-challan items linking back to an inward FIM item, verify
-    // the source exists, is an inward item, and belongs to a non-rejected gate pass.
+    // FIM rows on an Outside pass. Each row's Source is RAPS (our material, typed
+    // in) or FIM (customer property going back). A FIM row names the FIM batch
+    // (`fimBatchId`); everything else about it is taken from that batch so it
+    // can't be mistyped, and it passes the same checks as /fim-send-out. A raw
+    // sourceInwardGatePassItemId from the client is never trusted.
+    let fimBatches = [];
+    let fimCustomer = null;
     if (!isInward) {
-      const sourceIds = [...new Set(items.map(i => i.sourceInwardGatePassItemId).filter(Boolean))];
-      if (sourceIds.length) {
-        const sources = await prisma.gatePassItem.findMany({
-          where: { id: { in: sourceIds } },
-          include: { gatePass: { select: { id: true, direction: true, status: true } } },
+      const fimIds = items.map((i) => (typeof i.fimBatchId === 'string' && i.fimBatchId) || null);
+      const picked = fimIds.filter(Boolean);
+      if (picked.length) {
+        if (kind !== 'OUTSIDE') {
+          return res.status(400).json({ error: 'FIM can only go out on an Outside gate pass' });
+        }
+        if (new Set(picked).size !== picked.length) {
+          return res.status(400).json({ error: 'The same FIM line is picked on two rows' });
+        }
+        const loaded = await loadSendableFim(req.user, picked);
+        if (loaded.error) return res.status(loaded.status || 400).json({ error: loaded.error });
+        fimBatches = loaded.batches;
+        fimCustomer = (fimBatches[0].sourceInwardGatePass.customerName || '').trim() || null;
+        const byId = new Map(fimBatches.map((b) => [b.id, b]));
+        items.forEach((it, idx) => {
+          const b = fimIds[idx] ? byId.get(fimIds[idx]) : null;
+          if (!b) { it.sourceInwardGatePassItemId = null; return; }
+          it.description = b.product.name;
+          it.quantity = b.quantity;
+          it.unit = b.product.unit || 'pcs';
+          it.itemPassType = 'DELIVERY_CHALLAN';
+          it.probableReturnDate = null;
+          it.dispatchedTo = it.dispatchedTo?.trim() || fimCustomer;
+          it.itemPurpose = it.itemPurpose?.trim() || `Return of FIM ${fimRefOf(b)}`;
+          it.sourceInwardGatePassItemId = b.sourceInwardGatePassItem.id;
         });
-        if (sources.length !== sourceIds.length) {
-          return res.status(400).json({ error: 'One or more source inward items not found' });
-        }
-        for (const s of sources) {
-          if (s.gatePass.direction !== 'INWARD') {
-            return res.status(400).json({ error: 'Source must be an inward gate pass item' });
-          }
-        }
+      } else {
+        items.forEach((it) => { it.sourceInwardGatePassItemId = null; });
       }
     }
 
-    const primaryType = items.find((i) => i.itemPassType)?.itemPassType
+    // On a pass mixing RAPS and FIM rows the RAPS rows decide the pass type (a
+    // returnable RAPS row must still be tracked back); FIM rows are always a
+    // Delivery Challan, so an all-FIM pass is one.
+    const typeSource = fimBatches.length
+      ? (items.filter((i) => !i.sourceInwardGatePassItemId).length
+        ? items.filter((i) => !i.sourceInwardGatePassItemId)
+        : [{ itemPassType: 'DELIVERY_CHALLAN' }])
+      : items;
+    const primaryType = typeSource.find((i) => i.itemPassType)?.itemPassType
       || (isInward ? 'RETURNABLE' : 'RETURNABLE');
 
     // Display "party" summary
@@ -470,7 +539,8 @@ router.post('/', authenticate, authorize('MANAGER', 'STORE_MANAGER', 'ADMIN', 'P
           requestedById: !isInward && rawRequestedById ? rawRequestedById : null,
           siteName: siteName?.trim() || null,
           partyName: derivedPartyName,
-          customerName: isInward ? customerName.trim() : null,
+          // An Outside pass carrying FIM rows names the customer it goes back to.
+          customerName: isInward ? customerName.trim() : fimCustomer,
           customerGatePassNo: isInward ? customerGatePassNo.trim() : null,
           customerGatePassDate: isInward ? toDate(customerGatePassDate) : null,
           // customerContact is no longer collected - leave NULL on new rows.
@@ -517,6 +587,8 @@ router.post('/', authenticate, authorize('MANAGER', 'STORE_MANAGER', 'ADMIN', 'P
       });
     });
 
+    if (fimBatches.length) await markFimReady(prisma, fimBatches, req.user.id);
+
     // Customer test reports / material certificates (INWARD FIM only). Entry-level
     // rows carry no line id; per-line rows point at the line they were picked on.
     // Stored right after the gate pass so they exist even if the auto-inward below
@@ -551,6 +623,7 @@ router.post('/', authenticate, authorize('MANAGER', 'STORE_MANAGER', 'ADMIN', 'P
           // log explains why there is no separate STORE_INCHARGE_APPROVAL entry.
           ...(storesDirect ? { storesDirectRelease: true } : {}),
           ...(testReportCount ? { testReports: testReportCount } : {}),
+          ...(fimBatches.length ? { fimNumbers: [...new Set(fimBatches.map(fimRefOf))], fimBatchIds: fimBatches.map((b) => b.id) } : {}),
         },
         ipAddress: req.ip,
       },
@@ -1389,7 +1462,9 @@ router.put('/:id/stores-ack', authenticate, authorize('STORE_MANAGER', 'ADMIN'),
         status: 'CLOSED',
         localReturnedAt: isReturnable ? now : existing.localReturnedAt,
         localReturnedById: req.user.id,
-        actualReturnDate: isReturnable ? now : existing.actualReturnDate,
+        // A pass that also carried FIM already holds the date the FIM reached the
+        // customer (stamped at arrival) - the FIM register reads it, so keep it.
+        actualReturnDate: isReturnable && !existing.actualReturnDate ? now : existing.actualReturnDate,
         remarks: remarks?.trim() || existing.remarks,
         approvedById: req.user.id,
         approvedAt: now,
@@ -2460,19 +2535,7 @@ const raiseFimReturn = async ({ req, batches, siteName, remarks, via }) => {
   const gatePass = await withDocRetry(async () => {
     const passNumber = await generateGatePassNumber(prisma, gpUnitCode);
     return prisma.$transaction(async (tx) => {
-      // Raising the pass is the unit declaring the FIM ready (only Manager /
-      // Admin ever reach here with an unmarked batch - see fimSendableWhere).
-      const unmarked = batches.filter((b) => !b.readyToSendOutAt).map((b) => b.id);
-      if (unmarked.length) {
-        await tx.productBatch.updateMany({
-          where: { id: { in: unmarked }, readyToSendOutAt: null },
-          data: {
-            readyToSendOutAt: now,
-            readyToSendOutById: req.user.id,
-            readyToSendOutNote: 'Marked ready by raising the FIM return gate pass',
-          },
-        });
-      }
+      await markFimReady(tx, batches, req.user.id, now);
       return tx.gatePass.create({
         data: {
           passNumber,
@@ -2586,27 +2649,9 @@ router.post('/fim-batches/:id/send-out', authenticate, authorize('STORE_MANAGER'
 router.post('/fim-send-out', authenticate, authorize(...FIM_SENDER_ROLES), async (req, res) => {
   try {
     const { batchIds: rawIds, siteName, remarks } = req.body || {};
-    const batchIds = [...new Set(Array.isArray(rawIds) ? rawIds.filter((x) => typeof x === 'string' && x) : [])];
-    if (!batchIds.length) return res.status(400).json({ error: 'Pick at least one FIM line to send out' });
-
-    const where = fimSendableWhere(req.user);
-    if (!where) return res.status(403).json({ error: 'You have no FIM you can send out' });
-
-    // Re-run the relevance filter with the picked ids - anything missing was
-    // either never this user's, already sent, or not accepted/ready yet.
-    const batches = await prisma.productBatch.findMany({
-      where: { ...where, id: { in: batchIds } },
-      include: FIM_RETURN_BATCH_INCLUDE,
-    });
-    if (batches.length !== batchIds.length) {
-      return res.status(400).json({
-        error: 'Some picked FIM lines can no longer be sent out by you (already on a return pass, not accepted, or not marked ready). Reopen the form and pick again.',
-      });
-    }
-    const customers = new Set(batches.map((b) => (b.sourceInwardGatePass.customerName || '').trim().toLowerCase()));
-    if (customers.size > 1) {
-      return res.status(400).json({ error: 'One return gate pass can only go to one customer - pick FIM from a single customer' });
-    }
+    const loaded = await loadSendableFim(req.user, Array.isArray(rawIds) ? rawIds : []);
+    if (loaded.error) return res.status(loaded.status || 400).json({ error: loaded.error });
+    const { batches } = loaded;
 
     const gatePass = await raiseFimReturn({ req, batches, siteName, remarks, via: 'create-gate-pass' });
     res.status(201).json(gatePass);
