@@ -60,4 +60,38 @@ async function resolveLineProduct(db, productId, fallback = {}) {
   return { product: revived, relinked: false, revived: true };
 }
 
-module.exports = { normalizeProductName, findActiveTwin, resolveLineProduct };
+// "Smart" material search used by every product list / picker:
+//   - each typed word must appear somewhere (any order): "araldite 138" finds
+//     "Araldite AV 138M";
+//   - OR the whole query, ignoring case / spaces / punctuation, appears in the
+//     name + code + SKU run together: "av138m" finds "AV 138 M".
+// Searches name, SKU, material code, material type and specification.
+// Returns a Prisma where-fragment, or null for an empty query.
+// At most 1000 compact-name matches are folded in (LIMIT in the query below).
+async function productSearchWhere(db, search) {
+  const raw = String(search || '').trim();
+  if (!raw) return null;
+  const tokens = raw.split(/\s+/).filter(Boolean).slice(0, 8);
+  const fieldsFor = (t) => ({
+    OR: [
+      { name: { contains: t, mode: 'insensitive' } },
+      { sku: { contains: t, mode: 'insensitive' } },
+      { materialCode: { contains: t, mode: 'insensitive' } },
+      { category: { contains: t, mode: 'insensitive' } },
+      { description: { contains: t, mode: 'insensitive' } },
+    ],
+  });
+  const or = [{ AND: tokens.map(fieldsFor) }];
+  const key = normalizeProductName(raw);
+  if (key.length >= 2) {
+    const rows = await db.$queryRaw`
+      SELECT id FROM "Product"
+      WHERE regexp_replace(lower(name || ' ' || coalesce("materialCode", '') || ' ' || sku), '[^a-z0-9]', '', 'g')
+        LIKE ${'%' + key + '%'}
+      LIMIT 1000`;
+    if (rows.length) or.push({ id: { in: rows.map((r) => r.id) } });
+  }
+  return { OR: or };
+}
+
+module.exports = { normalizeProductName, findActiveTwin, resolveLineProduct, productSearchWhere };

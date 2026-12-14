@@ -21,6 +21,7 @@ const { authenticate } = require('../middleware/auth');
 const { dataEditorOnly } = require('../middleware/dataEditorOnly');
 const { paginate, OWNER_DEPTS } = require('../utils/helpers');
 const { renameMaterial, relinkPrLine, productByCode, codeOf } = require('../utils/materialChain');
+const { productSearchWhere } = require('../utils/productResolve');
 
 const router = express.Router();
 router.use(authenticate, dataEditorOnly);
@@ -108,13 +109,9 @@ router.get('/stock', async (req, res) => {
     const { skip, take } = paginate(req.query.page, req.query.limit);
     const q = (req.query.q || '').trim();
     const where = { isActive: true, isCustomerProperty: false };
-    if (q) {
-      where.OR = [
-        { name: { contains: q, mode: 'insensitive' } },
-        { materialCode: { contains: q, mode: 'insensitive' } },
-        { category: { contains: q, mode: 'insensitive' } },
-      ];
-    }
+    // Any words in any order, ignoring case / spaces (utils/productResolve).
+    const searchClause = await productSearchWhere(prisma, q);
+    if (searchClause) where.AND = [searchClause];
     const [rows, total] = await Promise.all([
       prisma.product.findMany({
         where,
@@ -316,13 +313,7 @@ router.get('/materials', async (req, res) => {
     const rows = await prisma.product.findMany({
       where: {
         isActive: true, isCustomerProperty: false,
-        ...(q ? {
-          OR: [
-            { materialCode: { contains: q, mode: 'insensitive' } },
-            { sku: { contains: q, mode: 'insensitive' } },
-            { name: { contains: q, mode: 'insensitive' } },
-          ],
-        } : {}),
+        ...(q ? { AND: [await productSearchWhere(prisma, q)] } : {}),
       },
       orderBy: { name: 'asc' },
       take: 30,

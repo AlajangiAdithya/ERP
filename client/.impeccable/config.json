@@ -1,0 +1,17 @@
+{
+  "detector": {
+    "ignoreRules": [],
+    "ignoreFiles": [],
+    "ignoreValues": [
+      {
+        "rule": "ai-color-palette",
+        "value": "*",
+        "files": [
+          "src/components/quotations/MergePrsWorkspace.jsx"
+        ],
+        "createdAt": "2026-12-14T16:03:10.265Z",
+        "reason": "Claude: flat purple text (no gradient, light background) matches the existing union/merge colour already used 25x in QuotationManagement.jsx"
+      }
+    ]
+  }
+}

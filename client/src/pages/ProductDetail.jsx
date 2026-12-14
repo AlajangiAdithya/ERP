@@ -76,7 +76,7 @@ function ExpiryBadge({ dateOfExpiry, className = '' }) {
 function QuickRequoteModal({ isOpen, onClose, product, source, onCreated }) {
   const [openPRs, setOpenPRs] = useState([]);
   const [selectedPrId, setSelectedPrId] = useState('');
-  const [quantity, setQuantity] = useState(1);
+  const [quantity, setQuantity] = useState('');
   const [unitPrice, setUnitPrice] = useState(0);
   const [supplierName, setSupplierName] = useState('');
   const [supplierContact, setSupplierContact] = useState('');
@@ -92,7 +92,7 @@ function QuickRequoteModal({ isOpen, onClose, product, source, onCreated }) {
     setSupplierContact(source.supplierContact || '');
     setSupplierAddress(source.supplierAddress || '');
     setSupplierId(source.supplierId || null);
-    setQuantity(source.quantity || 1);
+    setQuantity(source.quantity || '');
     setUnitPrice(source.unitPrice || 0);
     setNotes('');
     setSelectedPrId('');

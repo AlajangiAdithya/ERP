@@ -14,6 +14,7 @@ import Input, { Select, Textarea } from '../components/ui/Input';
 import SearchBar from '../components/shared/SearchBar';
 import Pagination from '../components/shared/Pagination';
 import PageHero from '../components/shared/PageHero';
+import ExportExcelButton from '../components/shared/ExportExcelButton';
 import ExpiryDot from '../components/shared/ExpiryDot';
 import { formatDate } from '../utils/formatters';
 import { supplierComplianceStatus } from '../utils/supplierCompliance';
@@ -142,6 +143,8 @@ export default function Suppliers() {
         icon={Building2}
         actions={
           <div className="flex items-center gap-2 flex-wrap">
+            {/* The whole register - every supplier, not just the page on screen. */}
+            <ExportExcelButton endpoint="/suppliers/export" fileName="Approved_Supplier_List.xlsx" label="Download Excel" />
             {canEdit && (
               <>
                 <Button variant="secondary" onClick={() => setShowRatingModal(true)}>

@@ -13,6 +13,9 @@ import ExpiryDot from '../components/shared/ExpiryDot';
 import { formatDateTime, formatDate } from '../utils/formatters';
 import { supplierComplianceStatus } from '../utils/supplierCompliance';
 import { UOM_OPTIONS } from '../utils/units';
+import { materialKeyOf } from '../utils/prPooling';
+import { QUOTATION_FILE_ACCEPT, QUOTATION_FILE_HINT, isQuotationFile } from '../utils/quotationFiles';
+import MergePrsWorkspace from '../components/quotations/MergePrsWorkspace';
 
 const formatCurrency = (amt) => `₹${Number(amt).toLocaleString('en-IN')}`;
 
@@ -72,7 +75,7 @@ function AddQuotationModal({ isOpen, onClose, purchaseRequest, onCreated }) {
           qapNo: i.qapNo || '',
           itemRemarks: i.itemRemarks || '',
           quotationPdf: null, // per-product supplier-quote PDF (File)
-        })) || [{ productId: null, productName: '', productUnit: 'pcs', quantity: 1, unitPrice: 0, supplierMode: 'new', supplierId: null, supplierName: '', supplierContact: '', supplierAddress: '', quotationPdf: null }];
+        })) || [{ productId: null, productName: '', productUnit: 'pcs', quantity: '', unitPrice: 0, supplierMode: 'new', supplierId: null, supplierName: '', supplierContact: '', supplierAddress: '', quotationPdf: null }];
       setItems(prItems);
 
       // For each PR item with a productId, fetch supplier history (purchased + quoted).
@@ -234,7 +237,7 @@ function AddQuotationModal({ isOpen, onClose, purchaseRequest, onCreated }) {
     setItems(updated);
   };
 
-  const addItem = () => setItems([...items, { productId: null, productName: '', productUnit: 'pcs', quantity: 1, unitPrice: 0, supplierMode: 'new', supplierId: null, supplierName: '', supplierContact: '', supplierAddress: '', quotationPdf: null }]);
+  const addItem = () => setItems([...items, { productId: null, productName: '', productUnit: 'pcs', quantity: '', unitPrice: 0, supplierMode: 'new', supplierId: null, supplierName: '', supplierContact: '', supplierAddress: '', quotationPdf: null }]);
   const removeItem = (idx) => items.length > 1 && setItems(items.filter((_, i) => i !== idx));
 
   const totalAmount = items.reduce((sum, i) => sum + (i.quantity * i.unitPrice), 0);
@@ -243,11 +246,13 @@ function AddQuotationModal({ isOpen, onClose, purchaseRequest, onCreated }) {
   const submit = async () => {
     const validItems = items.filter(i => i.productName.trim() && i.unitPrice > 0);
     if (validItems.length === 0) return alert('At least one item with pricing is required');
+    const missingQty = validItems.find(i => !(parseFloat(i.quantity) > 0));
+    if (missingQty) return alert(`Enter the quantity for "${missingQty.productName}"`);
     const missingSupplier = validItems.find(i => !i.supplierName.trim());
     if (missingSupplier) return alert(`Supplier is required for every item (missing for "${missingSupplier.productName}")`);
-    const badPdf = validItems.find(i => i.quotationPdf && i.quotationPdf.type !== 'application/pdf');
+    const badPdf = validItems.find(i => i.quotationPdf && !isQuotationFile(i.quotationPdf));
     if (badPdf) {
-      return alert(`Quotation attachment for "${badPdf.productName}" must be a PDF file`);
+      return alert(`Quotation attachment for "${badPdf.productName}" must be a ${QUOTATION_FILE_HINT}`);
     }
 
     setSaving(true);
@@ -260,7 +265,7 @@ function AddQuotationModal({ isOpen, onClose, purchaseRequest, onCreated }) {
           productId: i.productId || undefined,
           productName: i.productName.trim(),
           productUnit: i.productUnit,
-          quantity: parseFloat(i.quantity) || 1,
+          quantity: parseFloat(i.quantity),
           unitPrice: parseFloat(i.unitPrice) || 0,
           supplierId: i.supplierId || undefined,
           supplierName: i.supplierName.trim(),
@@ -562,7 +567,7 @@ function AddQuotationModal({ isOpen, onClose, purchaseRequest, onCreated }) {
                   <div className="bg-blue-50/40 border rounded p-2">
                     <label className="text-xs font-medium text-gray-700 flex items-center gap-1 mb-1">
                       <Paperclip size={12} /> Quote PDF for this product
-                      <span className="text-[11px] text-gray-500 font-normal">(optional, PDF only ≤10 MB)</span>
+                      <span className="text-[11px] text-gray-500 font-normal">(optional - PDF, image or Word, ≤10 MB)</span>
                     </label>
                     {item.quotationPdf ? (
                       <div className="text-xs text-gray-600 flex items-center gap-2">
@@ -573,7 +578,7 @@ function AddQuotationModal({ isOpen, onClose, purchaseRequest, onCreated }) {
                     ) : (
                       <input
                         type="file"
-                        accept="application/pdf"
+                        accept={QUOTATION_FILE_ACCEPT}
                         onChange={(e) => updateItem(idx, 'quotationPdf', e.target.files?.[0] || null)}
                         className="text-xs"
                       />
@@ -629,10 +634,8 @@ function CreateUnionQuotationModal({ isOpen, onClose, purchaseRequests, onCreate
     const groups = new Map();
     for (const pr of purchaseRequests) {
       for (const item of (pr.items || [])) {
-        const productKey = item.productId
-          ? `pid:${item.productId}`
-          : `name:${(item.productName || '').toLowerCase().trim()}`;
-        const key = `${productKey}::${(item.productUnit || 'pcs').toLowerCase().trim()}`;
+        // Same material key as the Merge PRs workspace (utils/prPooling).
+        const key = materialKeyOf(item);
         const allocatedQty = item.adminApprovedQty ?? item.requestedQty ?? 0;
         if (!groups.has(key)) {
           groups.set(key, {
@@ -715,8 +718,8 @@ function CreateUnionQuotationModal({ isOpen, onClose, purchaseRequests, onCreate
     if (usedPRIds.size < 2) {
       return alert('Union must aggregate items from at least 2 distinct PRs.');
     }
-    if (quotationPdf && quotationPdf.type !== 'application/pdf') {
-      return alert('Quotation attachment must be a PDF file');
+    if (quotationPdf && !isQuotationFile(quotationPdf)) {
+      return alert(`Quotation attachment must be a ${QUOTATION_FILE_HINT}`);
     }
 
     setSaving(true);
@@ -944,11 +947,11 @@ function CreateUnionQuotationModal({ isOpen, onClose, purchaseRequests, onCreate
 
         <div className="border rounded-md p-3 bg-blue-50/40">
           <label className="block text-sm font-medium text-gray-700 mb-1 flex items-center gap-1">
-            <Paperclip size={14} /> Quotation PDF <span className="text-xs text-gray-500 font-normal">(optional, one per supplier quote, PDF only ≤10 MB)</span>
+            <Paperclip size={14} /> Quotation file <span className="text-xs text-gray-500 font-normal">(optional, one per supplier quote - PDF, image or Word, ≤10 MB)</span>
           </label>
           <input
             type="file"
-            accept="application/pdf"
+            accept={QUOTATION_FILE_ACCEPT}
             onChange={(e) => setQuotationPdf(e.target.files?.[0] || null)}
             className="text-sm"
           />
@@ -1203,7 +1206,7 @@ function ResubmitQuotationModal({ quotation, onClose, onResubmitted }) {
             {quotation.quotationPdfUrl ? 'Upload replacement PDF' : 'Upload quotation PDF'}
             <input
               type="file"
-              accept="application/pdf"
+              accept={QUOTATION_FILE_ACCEPT}
               className="hidden"
               onChange={(e) => {
                 const f = e.target.files?.[0] || null;
@@ -1982,8 +1985,8 @@ function OpenPoolsSection({ onUpdated, reloadKey }) {
     const price = parseFloat(s.unitPrice);
     if (!(price >= 0)) return alert('Enter a valid unit price.');
     if (!s.supplierName.trim()) return alert('Supplier name is required.');
-    if (s.quotationPdf && s.quotationPdf.type !== 'application/pdf') {
-      return alert('Quotation attachment must be a PDF file');
+    if (s.quotationPdf && !isQuotationFile(s.quotationPdf)) {
+      return alert(`Quotation attachment must be a ${QUOTATION_FILE_HINT}`);
     }
     updateState(pool.id, { saving: true, complianceIssues: [], complianceFY: '' });
     try {
@@ -2176,11 +2179,11 @@ function OpenPoolsSection({ onUpdated, reloadKey }) {
               {/* Quotation PDF block - identical styling to the single-PR modal */}
               <div className="border rounded-md p-3 bg-blue-50/40">
                 <label className="block text-sm font-medium text-gray-700 mb-1 flex items-center gap-1">
-                  <Paperclip size={14} /> Quotation PDF <span className="text-xs text-gray-500 font-normal">(optional, one per supplier quote, PDF only ≤10 MB)</span>
+                  <Paperclip size={14} /> Quotation file <span className="text-xs text-gray-500 font-normal">(optional, one per supplier quote - PDF, image or Word, ≤10 MB)</span>
                 </label>
                 <input
                   type="file"
-                  accept="application/pdf"
+                  accept={QUOTATION_FILE_ACCEPT}
                   onChange={(e) => updateState(pool.id, { quotationPdf: e.target.files?.[0] || null })}
                   className="text-sm"
                 />
@@ -2289,7 +2292,7 @@ function PoolByMaterialSection({ onUpdated }) {
     const price = parseFloat(s.unitPrice);
     if (!(price >= 0)) return alert('Enter a valid unit price.');
     if (!s.supplierName.trim()) return alert('Supplier name is required.');
-    if (s.quotationPdf && s.quotationPdf.type !== 'application/pdf') return alert('Attachment must be PDF.');
+    if (s.quotationPdf && !isQuotationFile(s.quotationPdf)) return alert(`Attachment must be a ${QUOTATION_FILE_HINT}.`);
 
     const totalQty = checkedRows.reduce((sum, r) => sum + (r.adminApprovedQty ?? r.requestedQty ?? 0), 0);
 
@@ -2497,10 +2500,10 @@ function PoolByMaterialSection({ onUpdated }) {
             <div className="flex items-center justify-between gap-2">
               <label className="text-xs text-gray-600 flex items-center gap-2 cursor-pointer">
                 <Paperclip size={12} />
-                <span>{s.quotationPdf ? s.quotationPdf.name : 'Attach quotation PDF (optional)'}</span>
+                <span>{s.quotationPdf ? s.quotationPdf.name : 'Attach quotation - PDF, image or Word (optional)'}</span>
                 <input
                   type="file"
-                  accept="application/pdf"
+                  accept={QUOTATION_FILE_ACCEPT}
                   className="hidden"
                   onChange={(e) => updateState(group.key, { quotationPdf: e.target.files?.[0] || null })}
                 />
@@ -2531,7 +2534,9 @@ export default function QuotationManagement() {
   const [reviewPR, setReviewPR] = useState(null);
   const [quotationCounts, setQuotationCounts] = useState({});
   const [unionCounts, setUnionCounts] = useState({});
-  const [selectedPRIds, setSelectedPRIds] = useState(new Set());
+  // PRs (already narrowed to the pooled lines) handed over by the Merge PRs
+  // workspace for the union quotation form.
+  const [unionPRs, setUnionPRs] = useState([]);
   const [showUnionModal, setShowUnionModal] = useState(false);
   const [submittingUnions, setSubmittingUnions] = useState(false);
   // Quotation loaded on demand when the PO clicks "Fix & Resubmit" from the
@@ -2600,19 +2605,6 @@ export default function QuotationManagement() {
 
   useEffect(() => { fetchData(); }, []);
 
-  const togglePR = (id) => {
-    setSelectedPRIds(prev => {
-      const next = new Set(prev);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      return next;
-    });
-  };
-
-  const selectedPRs = useMemo(
-    () => approvedPRs.filter(pr => selectedPRIds.has(pr.id)),
-    [approvedPRs, selectedPRIds],
-  );
 
   // Group competing union quotations by their source-PR signature so admin sees
   // one row per "union batch" instead of one row per source PR. We scan both
@@ -2792,6 +2784,17 @@ export default function QuotationManagement() {
         </div>
       )}
 
+      {/* PO: Merge PRs - pick PRs, pool their common materials into one
+          quotation (→ one union PO), quote the rest per PR; plus history. */}
+      {isPO && !loading && (
+        <MergePrsWorkspace
+          prs={approvedPRs}
+          reloadKey={reloadKey}
+          onAddQuote={(pr) => setShowAddQuotation(pr)}
+          onCreatePooled={(prsForUnion) => { setUnionPRs(prsForUnion); setShowUnionModal(true); }}
+        />
+      )}
+
       {/* PO: Approved PRs needing quotations */}
       {isPO && (
         <div>
@@ -2802,15 +2805,6 @@ export default function QuotationManagement() {
                 Add as many supplier quotes per PR as you need. Use <strong>Send per product</strong> to send each quote on its own (so ready products go to admin now and the rest wait), or <strong>Send all</strong> to send every draft at once. Admin only sees a PR's quotes after you send them.
               </p>
             </div>
-            <Button
-              variant="primary"
-              size="sm"
-              disabled={selectedPRIds.size < 2}
-              onClick={() => setShowUnionModal(true)}
-              title={selectedPRIds.size < 2 ? 'Tick ≥2 PRs to bundle them into one Union Quotation' : ''}
-            >
-              <Layers size={14} className="mr-1" /> Bundle {selectedPRIds.size > 1 ? selectedPRIds.size : ''} PRs (Union)
-            </Button>
           </div>
           <Card>
             {loading ? (
@@ -2824,7 +2818,6 @@ export default function QuotationManagement() {
                 <table className="w-full text-sm">
                   <thead>
                     <tr className="border-b">
-                      <th className="px-3 py-2 w-10"></th>
                       <th className="px-3 py-2 text-left text-xs font-medium text-gray-500">Request #</th>
                       <th className="px-3 py-2 text-left text-xs font-medium text-gray-500">Manager</th>
                       <th className="px-3 py-2 text-left text-xs font-medium text-gray-500">Unit</th>
@@ -2837,15 +2830,6 @@ export default function QuotationManagement() {
                   <tbody>
                     {approvedPRs.map(pr => (
                       <tr key={pr.id} className="border-b border-gray-50 hover:bg-gray-50">
-                        <td className="px-3 py-2">
-                          <input
-                            type="checkbox"
-                            checked={selectedPRIds.has(pr.id)}
-                            onChange={() => togglePR(pr.id)}
-                            className="rounded"
-                            title="Select for Union Quotation"
-                          />
-                        </td>
                         <td className="px-3 py-2 font-medium text-navy-700">{pr.requestNumber}</td>
                         <td className="px-3 py-2 text-gray-600">{pr.manager?.name}</td>
                         <td className="px-3 py-2"><Badge color="blue">{pr.unit?.code}</Badge></td>
@@ -3183,7 +3167,7 @@ export default function QuotationManagement() {
       <CreateUnionQuotationModal
         isOpen={showUnionModal}
         onClose={() => setShowUnionModal(false)}
-        purchaseRequests={selectedPRs}
+        purchaseRequests={unionPRs}
         onCreated={() => {
           fetchData();
         }}

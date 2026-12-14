@@ -2,6 +2,7 @@ import { useState, useEffect } from 'react';
 import { Plus, X, ClipboardList, Truck, CheckCircle, ArrowLeftRight } from 'lucide-react';
 import PageHero from '../components/shared/PageHero';
 import api from '../api/axios';
+import { matchesSearch, productSearchFields } from '../utils/smartSearch';
 import { useAutoRefresh } from '../context/NotificationContext';
 import Card from '../components/ui/Card';
 import Button from '../components/ui/Button';
@@ -31,6 +32,9 @@ export default function MyRequests() {
   const [showDetail, setShowDetail] = useState(null);
   const [products, setProducts] = useState([]);
   const [productSearch, setProductSearch] = useState('');
+  // Picker filters - both on by default, so the whole list shows to start with.
+  const [showInStock, setShowInStock] = useState(true);
+  const [showOutOfStock, setShowOutOfStock] = useState(true);
   const [cartItems, setCartItems] = useState([]);
   const [notes, setNotes] = useState('');
   const [remarks, setRemarks] = useState('');
@@ -113,7 +117,7 @@ export default function MyRequests() {
 
   const addToCart = (product) => {
     if (cartItems.find(i => i.productId === product.id)) return;
-    setCartItems([...cartItems, { productId: product.id, product, quantity: 1, purpose: '' }]);
+    setCartItems([...cartItems, { productId: product.id, product, quantity: '', purpose: '' }]);
   };
 
   const removeFromCart = (productId) => {
@@ -121,7 +125,10 @@ export default function MyRequests() {
   };
 
   const updateQty = (productId, qty) => {
-    setCartItems(cartItems.map(i => i.productId === productId ? { ...i, quantity: Math.max(1, parseInt(qty, 10) || 1) } : i));
+    // Kept as typed so decimals work ("2.5", and "2." mid-typing) - materials
+    // are issued in kg / litre / metre, not just whole pieces. Read with
+    // Number() wherever it is compared or sent.
+    setCartItems(cartItems.map(i => i.productId === productId ? { ...i, quantity: qty } : i));
   };
 
   const updatePurpose = (productId, purpose) => {
@@ -130,6 +137,8 @@ export default function MyRequests() {
 
   const submitRequest = async () => {
     if (cartItems.length === 0) return alert('Add at least one product');
+    const badQty = cartItems.find(i => !(Number(i.quantity) > 0));
+    if (badQty) return alert(`Enter a quantity above 0 for ${badQty.product?.name || 'each item'}`);
     setSaving(true);
     try {
       const payload = {
@@ -140,7 +149,7 @@ export default function MyRequests() {
         isRnd: workOrderId === 'RND',
         items: cartItems.map(i => ({
           productId: i.productId,
-          quantity: i.quantity,
+          quantity: Number(i.quantity),
           purpose: i.purpose || undefined,
         })),
       };
@@ -169,10 +178,12 @@ export default function MyRequests() {
     }
   };
 
-  const filteredProducts = products.filter(p =>
-    p.name.toLowerCase().includes(productSearch.toLowerCase()) ||
-    p.sku.toLowerCase().includes(productSearch.toLowerCase())
-  );
+  const isInStock = (p) => (Number(p.currentStock) || 0) > 0;
+  // Any words in any order, ignoring case / spaces (utils/smartSearch).
+  const filteredProducts = products.filter((p) => {
+    if (isInStock(p) ? !showInStock : !showOutOfStock) return false;
+    return matchesSearch(productSearch, productSearchFields(p));
+  });
 
   // Stock reserved to another unit / department cannot be issued on this user's
   // MIV - the server refuses it. Work out the same split here so the form says
@@ -182,8 +193,9 @@ export default function MyRequests() {
   const stockOf = (productId) => stockViewFor(products.find(p => p.id === productId), user);
   const blockOf = (item) => {
     const view = stockOf(item.productId);
-    if (item.quantity <= view.availableToYou || view.holders.length === 0) return null;
-    return { ...view, shortBy: item.quantity - view.availableToYou };
+    const qty = Number(item.quantity) || 0;
+    if (qty <= view.availableToYou || view.holders.length === 0) return null;
+    return { ...view, shortBy: Math.round((qty - view.availableToYou) * 1000) / 1000 };
   };
   const hasBlockedItem = products.length > 0 && cartItems.some(blockOf);
   const mayRaiseTransfer = canRaiseTransfer(user);
@@ -356,7 +368,18 @@ export default function MyRequests() {
 
           <div>
             <label className="block text-sm font-medium text-gray-700 mb-1">Search Products</label>
-            <SearchBar value={productSearch} onChange={setProductSearch} placeholder="Search by name or SKU..." />
+            <SearchBar value={productSearch} onChange={setProductSearch} placeholder="Search by name or material code..." />
+            <div className="flex flex-wrap items-center gap-4 mt-2 text-sm">
+              <label className="inline-flex items-center gap-1.5 cursor-pointer text-gray-700">
+                <input type="checkbox" className="h-4 w-4 accent-navy-700" checked={showInStock} onChange={(e) => setShowInStock(e.target.checked)} />
+                Show in-stock items
+              </label>
+              <label className="inline-flex items-center gap-1.5 cursor-pointer text-gray-700">
+                <input type="checkbox" className="h-4 w-4 accent-navy-700" checked={showOutOfStock} onChange={(e) => setShowOutOfStock(e.target.checked)} />
+                Show out-of-stock items
+              </label>
+              <span className="text-xs text-gray-400">{filteredProducts.length} shown</span>
+            </div>
           </div>
 
           {/* Product list */}
@@ -367,6 +390,9 @@ export default function MyRequests() {
               <div key={p.id} className="flex items-center justify-between px-3 py-2 hover:bg-gray-50 border-b border-gray-100 last:border-0">
                 <div>
                   <span className="text-sm font-medium text-gray-700">{p.name}</span>
+                  {!isInStock(p) && (
+                    <span className="ml-2 text-[10px] font-semibold uppercase text-red-700 bg-red-50 border border-red-200 rounded px-1.5 py-0.5">Out of stock</span>
+                  )}
                   <span className="text-xs text-gray-400 ml-2">({view.availableToYou} {p.unit} available to you)</span>
                   {view.holders.length > 0 && (
                     <span className="text-xs text-amber-700 ml-2">
@@ -380,7 +406,11 @@ export default function MyRequests() {
               </div>
               );
             })}
-            {filteredProducts.length === 0 && <p className="px-3 py-4 text-center text-gray-400 text-sm">No products found</p>}
+            {filteredProducts.length === 0 && (
+              <p className="px-3 py-4 text-center text-gray-400 text-sm">
+                {!showInStock && !showOutOfStock ? 'Tick "Show in-stock" or "Show out-of-stock" to see materials.' : 'No products found'}
+              </p>
+            )}
           </div>
 
           {/* Cart */}
@@ -398,7 +428,7 @@ export default function MyRequests() {
                         <span className="text-xs text-gray-400 ml-1">({stockOf(item.productId).availableToYou} {item.product.unit} available to you)</span>
                       </div>
                       <Input
-                        type="number" min={1} value={item.quantity}
+                        type="number" min={0} step="any" value={item.quantity}
                         onChange={(e) => updateQty(item.productId, e.target.value)}
                         className="w-20 text-center"
                       />

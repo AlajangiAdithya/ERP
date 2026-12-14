@@ -6,6 +6,9 @@ const { authorize, authorizeMinRole } = require('../middleware/rbac');
 const { auditLog } = require('../middleware/audit');
 const { paginate, getFinancialYear, withDocRetry } = require('../utils/helpers');
 const { supplierComplianceStatus } = require('../utils/supplierCompliance');
+const {
+  EXPORT_ROW_CAP, addInfoSheet, addSheet, createWorkbook, dateCell, exportFileName, sendWorkbook, yesNo,
+} = require('../utils/excel');
 const { validateReason } = require('../utils/reasonValidation');
 const {
   vendorEvaluationUpload,
@@ -142,6 +145,98 @@ const resolveSort = (sort) => SORT_MAP[sort] || SORT_MAP.vendor_asc;
 // ─── List & detail ──────────────────────────────────────────────────────
 
 // GET /api/suppliers?search=&productId=&page=&limit=&fy=&sort=&approvalStatus=
+// GET /api/suppliers/export - the WHOLE supplier register as an .xlsx (every
+// supplier, active or not), one row each: identity, contacts, approval, SA / VE
+// compliance with expiry, and how often they were quoted / ordered. Above `/:id`.
+const titleWords = (v) => (v ? String(v).toLowerCase().split('_').map((w) => w[0].toUpperCase() + w.slice(1)).join(' ') : '');
+router.get('/export', authenticate, authorize(...VIEW_ROLES), async (req, res) => {
+  try {
+    const suppliers = await prisma.supplier.findMany({
+      orderBy: { name: 'asc' },
+      take: EXPORT_ROW_CAP,
+      include: { _count: { select: { quotations: true, purchaseOrders: true } } },
+    });
+    const total = await prisma.supplier.count();
+
+    const rows = suppliers.map((s, i) => {
+      const c = supplierComplianceStatus(s);
+      return {
+        sl: i + 1,
+        vendorId: s.vendorIdNo || '',
+        name: s.name,
+        contactPerson: s.contactPerson || '',
+        phone: s.contactPhone || s.contact || '',
+        email: s.email || '',
+        address: s.address || '',
+        gst: s.gstNumber || '',
+        materialType: titleWords(s.materialType),
+        scope: s.scopeOfSupply || '',
+        approval: titleWords(s.approvalStatus) || 'Not submitted',
+        approvalDate: dateCell(s.approvalDate),
+        typeOfControl: s.typeAndExtentOfControl || '',
+        sa: c.hasSA ? 'Yes' : 'No',
+        saDate: dateCell(s.supplierAssessmentDate),
+        ve: c.hasVE ? 'Yes' : 'No',
+        veDate: dateCell(s.vendorEvaluationDate),
+        validTill: dateCell(c.activeExpiry),
+        compliance: c.compliant ? (c.expiringSoon ? `OK - expires in ${c.daysToExpiry} days` : 'OK') : (c.reason || 'Not compliant'),
+        quotes: s._count.quotations,
+        pos: s._count.purchaseOrders,
+        active: yesNo(s.isActive),
+        remarks: s.remarks || s.notes || '',
+        addedOn: dateCell(s.createdAt),
+      };
+    });
+
+    const wb = createWorkbook();
+    addInfoSheet(wb, {
+      title: 'Approved Supplier List',
+      user: req.user,
+      filters: [{ label: 'Suppliers', value: 'All (active and inactive)' }],
+      counts: [
+        { label: 'Suppliers Exported', value: rows.length },
+        { label: 'Compliant (SA on file, not expired)', value: suppliers.filter((s) => supplierComplianceStatus(s).compliant).length },
+        { label: 'Active', value: suppliers.filter((s) => s.isActive).length },
+      ],
+      truncated: total > rows.length,
+    });
+    addSheet(wb, {
+      name: 'Suppliers',
+      columns: [
+        { header: 'SL No', key: 'sl', width: 7, fmt: 'int' },
+        { header: 'Vendor ID', key: 'vendorId', width: 12 },
+        { header: 'Supplier Name', key: 'name', width: 34 },
+        { header: 'Contact Person', key: 'contactPerson', width: 20 },
+        { header: 'Phone', key: 'phone', width: 16 },
+        { header: 'Email', key: 'email', width: 26 },
+        { header: 'Address', key: 'address', wrap: true },
+        { header: 'GST No.', key: 'gst', width: 18 },
+        { header: 'Material Type', key: 'materialType', width: 18 },
+        { header: 'Scope of Supply', key: 'scope', wrap: true },
+        { header: 'Approval Status', key: 'approval', width: 16 },
+        { header: 'Approval Date', key: 'approvalDate', fmt: 'date' },
+        { header: 'Type & Extent of Control', key: 'typeOfControl', wrap: true },
+        { header: 'SA on File', key: 'sa', width: 10 },
+        { header: 'SA Date', key: 'saDate', fmt: 'date' },
+        { header: 'VE on File', key: 've', width: 10 },
+        { header: 'VE Date', key: 'veDate', fmt: 'date' },
+        { header: 'Valid Till', key: 'validTill', fmt: 'date' },
+        { header: 'Compliance', key: 'compliance', width: 30, wrap: true },
+        { header: 'Quotations', key: 'quotes', width: 11, fmt: 'int' },
+        { header: 'Purchase Orders', key: 'pos', width: 11, fmt: 'int' },
+        { header: 'Active', key: 'active', width: 8 },
+        { header: 'Remarks', key: 'remarks', wrap: true },
+        { header: 'Added On', key: 'addedOn', fmt: 'date' },
+      ],
+      rows,
+    });
+    await sendWorkbook(res, wb, exportFileName('Approved_Supplier_List'));
+  } catch (error) {
+    console.error('Supplier export error:', error);
+    if (!res.headersSent) res.status(500).json({ error: 'Could not export the supplier list' });
+  }
+});
+
 router.get('/', authenticate, authorize(...VIEW_ROLES), async (req, res) => {
   try {
     const { search, productId, page, limit, fy, sort, approvalStatus } = req.query;

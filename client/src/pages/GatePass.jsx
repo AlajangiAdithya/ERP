@@ -21,6 +21,7 @@ import { checkFileSize } from '../utils/fileGuard';
 import { formatDate, formatDateTime } from '../utils/formatters';
 import GatePassPdf from '../components/pdf/GatePassPdf';
 import DownloadPdfButton from '../components/pdf/DownloadPdfButton';
+import { pdf } from '@react-pdf/renderer';
 import TatBadge from '../components/shared/TatBadge';
 import WorkOrderPicker from '../components/shared/WorkOrderPicker';
 import { SlaNotice, SlaDelayRemark } from '../components/shared/SlaGate';
@@ -102,7 +103,7 @@ const PASS_TYPE_LABEL = {
 // back - an Outside pass only; the row is filled from the picked FIM line).
 const blankItem = (source = 'RAPS') => ({
   source, fimBatchId: '',
-  description: '', quantity: 1, unit: 'pcs', workOrderId: '',
+  description: '', quantity: '', unit: 'pcs', workOrderId: '',
   dispatchedTo: '', itemPurpose: '', probableReturnDate: '',
   itemPassType: 'RETURNABLE',
   contactPersonDetails: '',
@@ -238,7 +239,10 @@ export default function GatePass() {
   const isFimView = view === FIM_VIEW;
   // Creating from the FIM Status tab opens an Outside pass - FIM rows are
   // picked there (Source = FIM).
-  const createKind = isFimView ? 'OUTSIDE' : view;
+  // A new pass makes the raiser pick Local Job / Outside first (no silent
+  // default). Only the FIM Status tab pre-picks Outside - FIM can only go out
+  // on an Outside pass.
+  const createKind = isFimView ? 'OUTSIDE' : null;
   const [activeTab, setActiveTab] = useState(DEFAULT_TAB_BY_ROLE[role] || 'PENDING_STORE');
   const [gatePasses, setGatePasses] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -387,7 +391,7 @@ export default function GatePass() {
 
       {editTarget && (
         <CreateGatePassModal
-          defaultKind={editTarget.kind || createKind}
+          defaultKind={editTarget.kind || 'OUTSIDE'}
           initialData={editTarget}
           editId={editTarget.id}
           onClose={() => setEditTarget(null)}
@@ -545,8 +549,9 @@ function GatePassSheet({ rows, view, role, canEdit, onView, onEdit, onAction }) 
                         <DownloadPdfButton
                           document={<GatePassPdf data={g} />}
                           fileName={`${g.passNumber}.pdf`}
-                          label="PDF"
+                          label={g.accountsReceiptUrl ? 'PDF + receipt' : 'PDF'}
                           className="!px-2 !py-1 !text-[10px]"
+                          appendPdfs={g.accountsReceiptUrl ? [g.accountsReceiptUrl] : null}
                         />
                         <IconBtn title="View details" onClick={() => onView(g)}><Eye size={13} /></IconBtn>
                         {canEdit && !isFimReturn(g) && g.status === 'PENDING_STORE' && (
@@ -663,6 +668,127 @@ function LegacyStepBox({ busy, note, remarkLabel, buttonLabel, onSubmit }) {
   );
 }
 
+// Accounts (and Admin) can attach or replace the gate pass receipt after the
+// invoice step - e.g. a clearer scan. Hidden on rejected / inward passes.
+function ReceiptReplaceButton({ g }) {
+  const { user } = useAuth();
+  const [busy, setBusy] = useState(false);
+  const [done, setDone] = useState('');
+  if (!['ACCOUNTING', 'FINANCE', 'ADMIN'].includes(user?.role)) return null;
+  if (g.direction !== 'OUTWARD' || g.status === 'REJECTED' || !g.accountsAt) return null;
+  const upload = async (file) => {
+    if (!file || !checkFileSize(file)) return;
+    if (!/\.(pdf|png|jpe?g)$/i.test(file.name || '')) { alert('Only PDF, PNG or JPG files.'); return; }
+    setBusy(true);
+    try {
+      const form = new FormData();
+      form.append('receipt', file);
+      await api.put(`/gatepasses/${g.id}/accounts-receipt`, form);
+      setDone('Receipt saved - reopen to see it.');
+    } catch (err) {
+      alert(err.response?.data?.error || 'Could not save the receipt');
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-gray-300 bg-white px-3 py-1.5 text-sm font-medium text-navy-700 hover:bg-gray-50">
+      <Upload size={14} /> {busy ? 'Uploading…' : done || (g.accountsReceiptUrl ? 'Replace receipt' : 'Attach receipt')}
+      <input type="file" accept="application/pdf,image/png,image/jpeg" className="sr-only" disabled={busy} onChange={(e) => upload(e.target.files?.[0])} />
+    </label>
+  );
+}
+
+// "Which pass is this, and where is it?" - shown at the top of every action
+// popup: the number, type, who raised it, where it is going, and a step bar with
+// the current step highlighted.
+const FLOW_STEPS = {
+  OUTSIDE: [
+    { key: 'PENDING_STORE', label: 'Store Incharge' },
+    { key: 'PENDING_ACCOUNTS', label: 'Accounts' },
+    { key: 'PENDING_STORE_REVIEW', label: 'Stores review' },
+    { key: 'PENDING_LOGISTICS', label: 'Logistics' },
+    { key: 'IN_TRANSIT', label: 'In transit' },
+    { key: 'PENDING_RETURN', label: 'Return', returnableOnly: true },
+    { key: 'CLOSED', label: 'Closed' },
+  ],
+  LOCAL_JOB: [
+    { key: 'PENDING_STORE', label: 'Store Incharge' },
+    { key: 'PENDING_LOGISTICS', label: 'Logistics' },
+    { key: 'IN_TRANSIT', label: 'At vendor' },
+    { key: 'CLOSED', label: 'Closed' },
+  ],
+};
+
+function PassSummary({ g }) {
+  const steps = (FLOW_STEPS[g.kind] || []).filter((st) => !st.returnableOnly || g.passType === 'RETURNABLE');
+  const at = steps.findIndex((st) => st.key === g.status);
+  const dest = [...new Set((g.items || []).map((it) => it.dispatchedTo).filter(Boolean))].join(', ') || g.partyName || g.siteName;
+  return (
+    <div className="rounded-xl border border-gray-200 bg-gray-50 p-4 space-y-3">
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+        <span className="font-mono text-lg font-bold text-navy-900">{g.passNumber}</span>
+        {g.kind && <Pill tone={g.kind === 'LOCAL_JOB' ? 'purple' : 'blue'}>{KIND_META[g.kind]?.label}</Pill>}
+        {isFimReturn(g) && <Pill tone="amber">Has FIM</Pill>}
+        <Pill tone={statusTone(g.status)}>{STATUS_META[g.status]?.label || g.status}</Pill>
+        {g.passType && <span className="text-sm text-gray-600">Type: <strong className="text-navy-800">{PASS_TYPE_LABEL[g.passType] || g.passType}</strong></span>}
+      </div>
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-sm">
+        <div><span className="text-gray-500">Raised by: </span><span className="font-medium text-gray-800">{g.createdBy?.name || '-'}</span>{g.createdBy?.unit?.name ? <span className="text-gray-500"> · {g.createdBy.unit.name}</span> : null}</div>
+        <div><span className="text-gray-500">Raised on: </span><span className="font-medium text-gray-800">{formatDate(g.date || g.createdAt)}</span></div>
+        <div><span className="text-gray-500">Going to: </span><span className="font-medium text-gray-800">{dest || '-'}</span></div>
+      </div>
+      {steps.length > 0 && at !== -1 && (
+        <ol className="flex flex-wrap items-center gap-1.5" aria-label="Where this gate pass is">
+          {steps.map((st, i) => {
+            const done = i < at;
+            const now = i === at;
+            return (
+              <li key={st.key} className="flex items-center gap-1.5">
+                <span className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-semibold ${
+                  now ? 'bg-navy-700 text-white' : done ? 'bg-green-100 text-green-800' : 'bg-white text-gray-400 border border-gray-200'
+                }`}>
+                  {done ? <CheckCircle2 size={12} /> : <span className="tabular-nums">{i + 1}</span>}
+                  {st.label}{now ? ' (now)' : ''}
+                </span>
+                {i < steps.length - 1 && <span className="text-gray-300">›</span>}
+              </li>
+            );
+          })}
+        </ol>
+      )}
+    </div>
+  );
+}
+
+// The gate pass PDF drawn inside the page (no download needed) - Accounts read
+// it while filling the invoice step.
+function GatePassPdfPreview({ g }) {
+  const [url, setUrl] = useState(null);
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    let alive = true;
+    let made = null;
+    setUrl(null);
+    setFailed(false);
+    pdf(<GatePassPdf data={g} />).toBlob()
+      .then((blob) => { if (!alive) return; made = URL.createObjectURL(blob); setUrl(made); })
+      .catch(() => { if (alive) setFailed(true); });
+    return () => { alive = false; if (made) URL.revokeObjectURL(made); };
+  }, [g]);
+  if (failed) return <p className="text-sm text-red-700">Could not draw the gate pass PDF here - use View PDF on the list instead.</p>;
+  if (!url) {
+    return (
+      <div className="flex h-[420px] items-center justify-center rounded-lg border border-gray-200 bg-gray-50 text-sm text-gray-500">
+        Preparing the gate pass PDF…
+      </div>
+    );
+  }
+  return (
+    <iframe title={`Gate pass ${g.passNumber}`} src={url} className="h-[480px] w-full rounded-lg border border-gray-200 bg-white" />
+  );
+}
+
 function ActionModal({ gatePass, type, onClose, onDone }) {
   const [g, setG] = useState(gatePass);
   const [busy, setBusy] = useState(false);
@@ -682,11 +808,14 @@ function ActionModal({ gatePass, type, onClose, onDone }) {
 
   const isReturnable = g.passType === 'RETURNABLE';
   const title = type === 'reject' ? 'Reject Gate Pass' : (ACTION_DEFS[type]?.title || 'Action');
+  // The invoice step shows the gate pass PDF alongside the form - give it room.
+  const wide = type === 'accounts-invoice' || type === 'logistics';
 
   return (
-    <Modal isOpen onClose={onClose} title={`${title} - ${g.passNumber}`} size="md">
-      <div className="space-y-3">
-        {error && <div className="p-3 bg-red-50 border border-red-200 text-red-700 text-sm rounded">{error}</div>}
+    <Modal isOpen onClose={onClose} title={title} subtitle={`Gate pass ${g.passNumber}`} icon={ACTION_DEFS[type]?.Icon} size={wide ? 'xl' : 'lg'}>
+      <div className="space-y-4">
+        <PassSummary g={g} />
+        {error && <div className="p-3 bg-red-50 border border-red-200 text-red-700 text-sm rounded-lg">{error}</div>}
 
         {type === 'store-approve' && (
           <StoreApproveBox g={g} busy={busy} onSubmit={(b) => act(`/gatepasses/${g.id}/store-approve`, b)} />
@@ -741,12 +870,12 @@ function ActionModal({ gatePass, type, onClose, onDone }) {
   );
 }
 
-function CreateGatePassModal({ defaultKind = 'LOCAL_JOB', initialData = null, editId = null, onClose, onCreated }) {
+function CreateGatePassModal({ defaultKind = null, initialData = null, editId = null, onClose, onCreated }) {
   const isEdit = !!editId;
   const { user } = useAuth();
   const [workOrders, setWorkOrders] = useState([]);
   const [kind, setKind] = useState(
-    initialData?.kind ?? (defaultKind === 'OUTSIDE' ? 'OUTSIDE' : 'LOCAL_JOB')
+    initialData?.kind ?? (['OUTSIDE', 'LOCAL_JOB'].includes(defaultKind) ? defaultKind : null)
   );
   const isOutside = kind === 'OUTSIDE';
   // FIM lines this user may send back (same list the server re-checks on save).
@@ -808,7 +937,7 @@ function CreateGatePassModal({ defaultKind = 'LOCAL_JOB', initialData = null, ed
   const pickFim = (idx, batchId) => setItems((prev) => prev.map((row, i) => {
     if (i !== idx) return row;
     const b = fimById.get(batchId);
-    if (!b) return { ...row, fimBatchId: '', description: '', quantity: 1, unit: 'pcs' };
+    if (!b) return { ...row, fimBatchId: '', description: '', quantity: '', unit: 'pcs' };
     return {
       ...row,
       fimBatchId: b.id,
@@ -883,6 +1012,54 @@ function CreateGatePassModal({ defaultKind = 'LOCAL_JOB', initialData = null, ed
 
   const cellInput = "w-full px-2 py-1.5 border border-gray-300 rounded text-sm focus:outline-none focus:ring-1 focus:ring-navy-700 focus:border-navy-700";
 
+  // Step 1 (mandatory): pick the type. Nothing else is shown until one is picked,
+  // so a pass can't go out as the wrong type by default.
+  if (!kind) {
+    const choices = [
+      {
+        key: 'LOCAL_JOB',
+        Icon: Briefcase,
+        title: 'Local Job',
+        text: 'Material / work going to a vendor for a job - comes back to stores when the work is done.',
+      },
+      {
+        key: 'OUTSIDE',
+        Icon: DoorOpen,
+        title: 'Outside',
+        text: 'Material leaving RAPS to another office, a site or a customer - Logistics confirms it arrived. Also used to send customer FIM back.',
+      },
+    ];
+    return (
+      <Modal isOpen onClose={onClose} title={isStores ? 'Raise Gate Pass (Stores)' : 'Gate Pass Request'} size="lg">
+        <div className="space-y-4">
+          <div>
+            <p className="text-base font-semibold text-navy-800">Select the Gate Pass Type <span className="text-brand-red">*</span></p>
+            <p className="text-sm text-gray-500">Choose one to continue - the form opens after you pick.</p>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            {choices.filter((c) => kindOptions.includes(c.key)).map(({ key, Icon, title, text }) => (
+              <button
+                key={key}
+                type="button"
+                onClick={() => setKind(key)}
+                className="group flex flex-col items-start gap-3 rounded-xl border-2 border-gray-200 bg-white p-6 text-left transition hover:border-navy-600 hover:bg-navy-50 focus:outline-none focus:ring-4 focus:ring-blue-500/25 focus:border-navy-700"
+              >
+                <span className="inline-flex h-12 w-12 items-center justify-center rounded-lg bg-navy-100 text-navy-700 group-hover:bg-navy-700 group-hover:text-white">
+                  <Icon size={24} />
+                </span>
+                <span className="text-xl font-bold text-navy-800">{title}</span>
+                <span className="text-sm text-gray-600 leading-snug">{text}</span>
+              </button>
+            ))}
+          </div>
+          <div className="flex justify-end">
+            <Button variant="secondary" onClick={onClose}>Cancel</Button>
+          </div>
+        </div>
+      </Modal>
+    );
+  }
+
   return (
     <Modal
       isOpen
@@ -895,25 +1072,22 @@ function CreateGatePassModal({ defaultKind = 'LOCAL_JOB', initialData = null, ed
       <div className="space-y-6">
         {error && <div className="p-3 bg-red-50 border border-red-200 text-red-700 text-sm rounded">{error}</div>}
 
-        <div>
-          <p className="text-xs font-medium text-gray-700 mb-2">Gate Pass Type</p>
-          <div className="flex gap-2">
-            {kindOptions.map((k) => (
-              <button
-                key={k}
-                type="button"
-                onClick={() => !isEdit && setKind(k)}
-                disabled={isEdit}
-                className={`px-4 py-2 rounded-md border text-sm font-medium transition-colors disabled:opacity-60 disabled:cursor-not-allowed ${
-                  kind === k
-                    ? 'bg-navy-700 text-white border-navy-700'
-                    : 'bg-white text-gray-700 border-gray-300 hover:bg-gray-50'
-                }`}>
-                {KIND_META[k].label}
-              </button>
-            ))}
-          </div>
-          <p className="text-xs text-gray-500 mt-2">
+        <div className="flex flex-wrap items-center gap-3 rounded-lg border border-navy-200 bg-navy-50 px-4 py-3">
+          <span className="text-xs font-semibold uppercase tracking-wide text-gray-500">Gate Pass Type</span>
+          <span className="text-base font-bold text-navy-800">{KIND_META[kind]?.label}</span>
+          {!isEdit && (
+            <button
+              type="button"
+              onClick={() => {
+                if (items.some((i) => (i.description || '').trim() || i.fimBatchId) && !window.confirm('Change the gate pass type? The rows you entered stay, but check them again.')) return;
+                setKind(null);
+              }}
+              className="text-xs font-semibold text-blue-700 hover:underline"
+            >
+              Change
+            </button>
+          )}
+          <p className="basis-full text-xs text-gray-500">
             {kind === 'LOCAL_JOB'
               ? 'Local Job: material/work going to a vendor - returns to stores when work is done.'
               : 'Outside: material leaving RAPS - Logistics confirms arrival. Pick each row\'s Source: RAPS for our own material, FIM to send customer Free Issue Material back (goes as a Delivery Challan to that customer).'}
@@ -1184,8 +1358,15 @@ function DetailModal({ gatePass: g, onClose }) {
           <DownloadPdfButton
             document={<GatePassPdf data={g} />}
             fileName={`${g.passNumber}.pdf`}
-            label="View Gate Pass PDF"
+            label={g.accountsReceiptUrl ? 'View Gate Pass PDF + receipt' : 'View Gate Pass PDF'}
+            appendPdfs={g.accountsReceiptUrl ? [g.accountsReceiptUrl] : null}
           />
+          {g.accountsReceiptUrl && (
+            <a href={g.accountsReceiptUrl} target="_blank" rel="noreferrer" className="text-sm font-medium text-blue-700 underline">
+              Receipt only ({g.accountsReceiptName || 'file'})
+            </a>
+          )}
+          <ReceiptReplaceButton g={g} />
         </div>
 
         <ApprovalTrail g={g} />
@@ -1442,6 +1623,20 @@ function AccountsInvoiceBox({ g, busy, onSubmit }) {
   const [dcNo, setDcNo] = useState('');
   const [remarks, setRemarks] = useState('');
   const [accountsDelayRemark, setAccountsDelayRemark] = useState('');
+  // Accounts may correct the pass type; applied to the pass and its RAPS lines
+  // (FIM lines always stay Delivery Challan).
+  const [passType, setPassType] = useState(g?.passType || 'DELIVERY_CHALLAN');
+  const [receipt, setReceipt] = useState(null);
+  const [receiptError, setReceiptError] = useState('');
+  const [showPdf, setShowPdf] = useState(true);
+  const hasReceipt = !!receipt || !!g?.accountsReceiptUrl;
+  const pickReceipt = (file) => {
+    setReceiptError('');
+    if (!file) { setReceipt(null); return; }
+    if (!/\.(pdf|png|jpe?g)$/i.test(file.name || '')) { setReceipt(null); setReceiptError('Only PDF, PNG or JPG files.'); return; }
+    if (!checkFileSize(file)) { setReceipt(null); return; }
+    setReceipt(file);
+  };
 
   // 48-hour Accounts SLA - from when Stores forwarded the pass to Accounts.
   const sla = slaRemarkState(g?.storeInchargeAt || g?.createdAt, accountsDelayRemark);
@@ -1459,21 +1654,50 @@ function AccountsInvoiceBox({ g, busy, onSubmit }) {
   const updateItem = (idx, val) =>
     setItemFields(prev => prev.map((f, i) => i === idx ? { ...f, gatePassDetails: val } : f));
 
-  const submit = () => onSubmit({
-    invoiceNo: invoiceNo.trim() || undefined,
-    dcNo: dcNo.trim() || undefined,
-    remarks: remarks.trim() || undefined,
-    accountsDelayRemark: accountsDelayRemark.trim() || undefined,
-    items: itemFields.map(f => ({ id: f.id, gatePassDetails: f.gatePassDetails.trim() })),
-  });
+  // Multipart so the receipt file goes with the details in one save.
+  const submit = () => {
+    const form = new FormData();
+    if (invoiceNo.trim()) form.append('invoiceNo', invoiceNo.trim());
+    if (dcNo.trim()) form.append('dcNo', dcNo.trim());
+    if (remarks.trim()) form.append('remarks', remarks.trim());
+    if (accountsDelayRemark.trim()) form.append('accountsDelayRemark', accountsDelayRemark.trim());
+    form.append('passType', passType);
+    form.append('items', JSON.stringify(itemFields.map(f => ({ id: f.id, gatePassDetails: f.gatePassDetails.trim() }))));
+    if (receipt) form.append('receipt', receipt);
+    onSubmit(form);
+  };
 
   return (
-    <div className="p-3 bg-amber-50 border border-amber-200 rounded space-y-2">
-      <p className="text-xs font-medium text-amber-800">Fill the gate pass details for each item, add invoice / DC details, and forward to Stores for final review</p>
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
-        <Input label="Invoice No." value={invoiceNo} onChange={e => setInvoiceNo(e.target.value)} placeholder="e.g. INV/2026/001" />
-        <Input label="Delivery Challan No." value={dcNo} onChange={e => setDcNo(e.target.value)} placeholder="e.g. DC/2026/001" />
-      </div>
+    <div className="space-y-4">
+      {/* The gate pass itself, readable right here. */}
+      <section className="rounded-xl border border-gray-200">
+        <button type="button" onClick={() => setShowPdf((v) => !v)} className="flex w-full items-center justify-between px-4 py-3 text-left">
+          <span className="flex items-center gap-2 text-base font-semibold text-navy-800"><FileText size={18} /> Gate pass PDF</span>
+          <span className="text-sm font-medium text-blue-700">{showPdf ? 'Hide' : 'Show'}</span>
+        </button>
+        {showPdf && <div className="px-4 pb-4"><GatePassPdfPreview g={g} /></div>}
+      </section>
+
+      <section className="rounded-xl border border-amber-200 bg-amber-50/60 p-4 space-y-4">
+        <div>
+          <h3 className="text-base font-semibold text-navy-900">Step 1 - Invoice / DC details</h3>
+          <p className="text-sm text-gray-600">Fill these, attach the gate pass receipt, then forward to Stores for the final review.</p>
+        </div>
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+          <Select label="Gate pass type" value={passType} onChange={e => setPassType(e.target.value)}>
+            <option value="RETURNABLE">Returnable</option>
+            <option value="NON_RETURNABLE">Non-Returnable</option>
+            <option value="DELIVERY_CHALLAN">Delivery Challan</option>
+            <option value="INVOICE">Invoice</option>
+          </Select>
+          <Input label="Invoice No." value={invoiceNo} onChange={e => setInvoiceNo(e.target.value)} placeholder="e.g. INV/2026/001" />
+          <Input label="Delivery Challan No." value={dcNo} onChange={e => setDcNo(e.target.value)} placeholder="e.g. DC/2026/001" />
+        </div>
+        {passType !== (g?.passType || 'DELIVERY_CHALLAN') && (
+          <p className="text-sm text-amber-800">
+            Type will change from <strong>{PASS_TYPE_LABEL[g?.passType] || '-'}</strong> to <strong>{PASS_TYPE_LABEL[passType]}</strong> on save (FIM lines stay Delivery Challan).
+          </p>
+        )}
 
       {/* Per-item gate pass details - Accounts owns this column on outward passes. */}
       {itemFields.length > 0 && (
@@ -1513,6 +1737,31 @@ function AccountsInvoiceBox({ g, busy, onSubmit }) {
       )}
 
       <Textarea label="Remarks (optional)" value={remarks} onChange={e => setRemarks(e.target.value)} rows={2} />
+      </section>
+
+      {/* The receipt rides along with every download of this gate pass. */}
+      <section className="rounded-xl border border-blue-200 bg-blue-50/60 p-4 space-y-3">
+        <div>
+          <h3 className="text-base font-semibold text-navy-900">Step 2 - Gate pass receipt <span className="text-brand-red">*</span></h3>
+          <p className="text-sm text-gray-600">Attach the receipt as a PDF or a photo (PNG / JPG). Everyone who downloads this gate pass gets it attached.</p>
+        </div>
+        <label className={`flex cursor-pointer flex-col items-center justify-center gap-1 rounded-xl border-2 border-dashed px-4 py-6 text-center transition ${
+          receipt ? 'border-green-400 bg-green-50' : 'border-blue-300 bg-white hover:border-blue-500'
+        }`}>
+          <Upload size={22} className={receipt ? 'text-green-700' : 'text-blue-700'} />
+          <span className="text-sm font-semibold text-navy-800">
+            {receipt ? receipt.name : g?.accountsReceiptUrl ? 'Replace the attached receipt' : 'Click to choose the receipt'}
+          </span>
+          <span className="text-xs text-gray-500">PDF, PNG or JPG</span>
+          <input type="file" accept="application/pdf,image/png,image/jpeg" className="sr-only" onChange={(e) => pickReceipt(e.target.files?.[0] || null)} />
+        </label>
+        {g?.accountsReceiptUrl && !receipt && (
+          <p className="text-sm text-gray-700">
+            Already attached: <a href={g.accountsReceiptUrl} target="_blank" rel="noreferrer" className="font-medium text-blue-700 underline">{g.accountsReceiptName || 'receipt'}</a>
+          </p>
+        )}
+        {receiptError && <p className="text-sm text-brand-red">{receiptError}</p>}
+      </section>
 
       <SlaNotice action="Accounts step" />
       <SlaDelayRemark
@@ -1523,9 +1772,11 @@ function AccountsInvoiceBox({ g, busy, onSubmit }) {
         action="Accounts step"
       />
 
-      <div className="flex justify-end">
-        <Button disabled={busy || (!invoiceNo.trim() && !dcNo.trim()) || sla.blocked} onClick={submit}>
-          <Calculator size={14} /> Save Invoice & Forward
+      <div className="flex flex-wrap items-center justify-end gap-3 border-t border-gray-200 pt-4">
+        {(!invoiceNo.trim() && !dcNo.trim()) && <span className="text-sm text-gray-500">Enter an Invoice No. or DC No.</span>}
+        {(invoiceNo.trim() || dcNo.trim()) && !hasReceipt && <span className="text-sm text-gray-500">Attach the receipt to continue</span>}
+        <Button disabled={busy || (!invoiceNo.trim() && !dcNo.trim()) || !hasReceipt || sla.blocked} onClick={submit}>
+          <Calculator size={14} /> Save Invoice & Forward to Stores
         </Button>
       </div>
     </div>

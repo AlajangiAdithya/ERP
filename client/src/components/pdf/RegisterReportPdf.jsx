@@ -70,11 +70,12 @@ const wrapText = (text, maxChars) => {
 const one = (col, v, maxChars) => {
   if (v === null || v === undefined || v === '' || v === DASH) return DASH;
   if (col.type === 'date') return dayOf(v);
+  if (col.type === 'money') return Number(v).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   if (col.type === 'qty') return typeof v === 'number' ? String(Math.round(v * 1000) / 1000) : String(v);
   return wrapText(v, maxChars);
 };
 
-const textAlign = (col) => col.align || (col.type === 'text' ? 'left' : 'center');
+const textAlign = (col) => col.align || (col.type === 'text' ? 'left' : col.type === 'money' ? 'right' : 'center');
 
 function Cell({ col, value, maxChars }) {
   const values = Array.isArray(value) ? value : [value];

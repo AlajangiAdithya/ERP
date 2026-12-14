@@ -203,6 +203,61 @@ router.get('/pool-candidates', authenticate, authorize('PURCHASE_OFFICER'), asyn
   }
 });
 
+// GET /api/quotations/merge-history?q=&limit= - every merged-PR (union)
+// quotation, newest first, for the "Merge PRs" history list: which PRs were
+// pooled, which materials, supplier, where it stands, and the PO(s) it became.
+// `q` matches quotation no., PR no., material or supplier. Above `GET /:id`.
+const MERGE_HISTORY_LIMIT = 100;
+const mergeStageOf = (q) => {
+  if (q.purchaseOrders?.length) return 'PO_CREATED';
+  if (q.isSelected) return 'APPROVED';
+  if (q.supersededAt) return 'SUPERSEDED';
+  if (q.heldAt) return 'ON_HOLD';
+  if (q.submittedToAdminAt) return 'WITH_ADMIN';
+  if (q.revokedAt) return 'REVOKED_DRAFT';
+  return 'DRAFT';
+};
+router.get('/merge-history', authenticate, authorize(...QUOTATION_VIEW_ROLES), async (req, res) => {
+  try {
+    const q = String(req.query.q || '').trim();
+    const where = { isUnion: true };
+    if (q) {
+      where.OR = [
+        { quotationNumber: { contains: q, mode: 'insensitive' } },
+        { supplierName: { contains: q, mode: 'insensitive' } },
+        { items: { some: { productName: { contains: q, mode: 'insensitive' } } } },
+        { items: { some: { supplierName: { contains: q, mode: 'insensitive' } } } },
+        { sourceRequests: { some: { purchaseRequest: { requestNumber: { contains: q, mode: 'insensitive' } } } } },
+        { purchaseOrders: { some: { orderNumber: { contains: q, mode: 'insensitive' } } } },
+      ];
+    }
+    const rows = await prisma.quotation.findMany({
+      where,
+      orderBy: { createdAt: 'desc' },
+      take: MERGE_HISTORY_LIMIT,
+      select: {
+        id: true, quotationNumber: true, supplierName: true, totalAmount: true, createdAt: true,
+        isSelected: true, heldAt: true, holdNote: true, submittedToAdminAt: true, supersededAt: true, revokedAt: true,
+        createdBy: { select: { name: true } },
+        items: { select: { productName: true, productUnit: true, quantity: true, supplierName: true, sourceAllocations: true } },
+        sourceRequests: { select: { purchaseRequest: { select: { id: true, requestNumber: true, unit: { select: { code: true, name: true } } } } } },
+        purchaseOrders: { select: { id: true, orderNumber: true, status: true } },
+      },
+    });
+    res.json({
+      rows: rows.map((r) => ({
+        ...r,
+        stage: mergeStageOf(r),
+        prs: r.sourceRequests.map((x) => x.purchaseRequest).filter(Boolean),
+        sourceRequests: undefined,
+      })),
+    });
+  } catch (error) {
+    console.error('Merge history error:', error);
+    res.status(500).json({ error: 'Internal server error' });
+  }
+});
+
 // GET /api/quotations?purchaseRequestId=X - list quotations for a PR (includes unions touching that PR)
 router.get('/', authenticate, authorize(...QUOTATION_VIEW_ROLES), async (req, res) => {
   try {

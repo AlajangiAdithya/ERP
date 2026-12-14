@@ -131,15 +131,21 @@ export function canEditPoNumber(user) {
 // null for legacy / hand-entered numbers, which can't be renumbered. Mirror of
 // parsePoNumber in server/src/utils/helpers.js.
 export function parsePoNumber(value) {
-  const m = /^RAPS\/PO\/(\d{2}-\d{2})\/(\d+)$/.exec(String(value || '').trim());
+  const m = /^RAPS\/PO\/(\d{2}-\d{2})\/(\d+[A-Z]?)$/.exec(String(value || '').trim());
   if (!m) return null;
   return { prefix: `RAPS/PO/${m[1]}/`, fy: m[1], count: m[2] };
 }
 
 // Mirror of normalisePoCount / PO_COUNT_MAX_DIGITS in server/src/utils/helpers.js.
 export const PO_COUNT_MAX_DIGITS = 12;
+// The count is digits plus ONE optional letter: "270" or "270A".
 export function isValidPoCount(value) {
-  const s = String(value ?? '').trim();
-  return /^\d+$/.test(s) && s.length <= PO_COUNT_MAX_DIGITS && !/^0+$/.test(s);
+  const m = /^(\d+)([A-Za-z]?)$/.exec(String(value ?? '').trim());
+  return !!m && m[1].length <= PO_COUNT_MAX_DIGITS && !/^0+$/.test(m[1]);
+}
+// "270A" → { digits: '270', letter: 'A' } for the two-box PO number input.
+export function splitPoCount(value) {
+  const m = /^(\d*)([A-Za-z]?)$/.exec(String(value ?? '').trim());
+  return m ? { digits: m[1], letter: m[2].toUpperCase() } : { digits: String(value ?? ''), letter: '' };
 }
 // ════════════════ END TEMPORARY FEATURE - PO RE-NUMBERING ═══════════════════

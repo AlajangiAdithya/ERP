@@ -1451,6 +1451,11 @@ model GatePass {
   dispatchedAt         DateTime?
   // OUTSIDE only: PDF signed by driver, uploaded by logistics on dispatch.
   signedDeliveryPdfUrl String?
+  // Gate pass receipt (PDF or image) Accounts attaches at the invoice step. It
+  // rides along with every download of the gate pass PDF.
+  accountsReceiptUrl   String?
+  accountsReceiptName  String?
+  accountsReceiptAt    DateTime?
   // OUTSIDE only: Logistics acknowledges arrival at destination after delivery.
   // (Historically these columns were called "siteOfficeAck*" when the SITE_OFFICE
   // role owned this step; now Logistics handles both dispatch and arrival ack.)

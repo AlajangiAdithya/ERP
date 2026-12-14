@@ -422,11 +422,23 @@ const PR_NUMBER_REQUIRED_ERROR =
 const MASTER_DATA_REQUIRED_ERROR =
   'Pick the material from Master Data. New materials can only be added by Admin, QC or a unit manager - ask them to add it, then receive it here.';
 
-async function resolveDirectIssuedTo(target, b) {
+// Central Stores: a cash purchase Stores keeps as common stock - nobody's
+// reservation, so any unit or department's MIV can draw it (it is the
+// unassigned pool, named). Only cash purchases may go there; an existing PO
+// typed in by hand still has to name its owner.
+const CENTRAL_STORES_LABEL = 'Central Stores';
+const isCentralPick = (b) => b.issuedToCentral === true || b.issuedToCentral === 'true';
+
+async function resolveDirectIssuedTo(target, b, { allowCentral = false } = {}) {
   target.issuedToUnitId = null;
   target.issuedToDept = null;
   target.issuedToLabel = null;
   target.unitAllocations = null;
+  if (isCentralPick(b)) {
+    if (!allowCentral) return { ok: false, error: 'Central Stores is only for cash purchases - an existing PO must be assigned to its unit or department.' };
+    target.issuedToLabel = CENTRAL_STORES_LABEL;
+    return { ok: true };
+  }
   if (b.issuedToUnitId) {
     const unit = await prisma.unit.findUnique({
       where: { id: b.issuedToUnitId },
@@ -642,6 +654,13 @@ router.get('/cash-purchase-prs', authenticate, requireInwardWrite, async (req, r
 // ── GET /api/material-inward/active-pos ───────────────────────────────
 // Active POs the stores person can attach an inward row to. Each entry carries
 // just enough to auto-fill the register: supplier, PR no(s), items, issued-to.
+//
+// A line counts as received as soon as it is ENTERED in the register, not only
+// once its lot is finally inwarded (PurchaseOrderItem.receivedQty only moves at
+// that last step, after QC) - otherwise a delivery already sitting in the MIR
+// register kept offering itself again. A lot QC rejected (fully or in part)
+// counts only its accepted qty, so the rejected balance stays open for the
+// replacement. Fully-entered lines are dropped, and POs with nothing left.
 router.get('/active-pos', authenticate, requireInwardWrite, async (req, res) => {
   try {
     const orders = await prisma.purchaseOrder.findMany({
@@ -650,6 +669,19 @@ router.get('/active-pos', authenticate, requireInwardWrite, async (req, res) => 
       orderBy: { createdAt: 'desc' },
       take: 500,
     });
+
+    const itemIds = orders.flatMap((po) => (po.items || []).map((it) => it.id));
+    const entries = itemIds.length ? await prisma.materialInwardRegister.findMany({
+      where: { purchaseOrderItemId: { in: itemIds } },
+      select: { purchaseOrderItemId: true, qtyReceived: true, qtyAccepted: true },
+    }) : [];
+    const enteredByItem = {};
+    for (const r of entries) {
+      const q = r.qtyAccepted != null ? r.qtyAccepted : (r.qtyReceived || 0);
+      enteredByItem[r.purchaseOrderItemId] = (enteredByItem[r.purchaseOrderItemId] || 0) + q;
+    }
+    const EPS = 1e-9;
+
     const out = orders.map((po) => {
       const { prNumbers, issuedToUnitId, issuedToDept, issuedToLabel, indenterName } = issuedToFromPo(po);
       return {
@@ -665,6 +697,7 @@ router.get('/active-pos', authenticate, requireInwardWrite, async (req, res) => 
         indenterName,
         items: (po.items || []).map((it) => {
           const ua = unitAllocsForPoItem(po, it);
+          const enteredQty = Math.max(enteredByItem[it.id] || 0, it.receivedQty || 0);
           return {
             id: it.id,
             productId: it.productId,
@@ -672,6 +705,9 @@ router.get('/active-pos', authenticate, requireInwardWrite, async (req, res) => 
             productUnit: it.productUnit,
             quantity: it.quantity,
             receivedQty: it.receivedQty,
+            // Already entered in the MIR register (pending QC or inwarded).
+            enteredQty,
+            remainingQty: Math.max(0, (it.quantity || 0) - enteredQty),
             // Where this specific line is bound for (auto, per-unit).
             unitAllocations: ua,
             issuedToLabel: ua.length
@@ -680,7 +716,9 @@ router.get('/active-pos', authenticate, requireInwardWrite, async (req, res) => 
           };
         }),
       };
-    });
+    })
+      .map((po) => ({ ...po, items: po.items.filter((it) => it.remainingQty > EPS) }))
+      .filter((po) => po.items.length > 0);
     res.json({ orders: out });
   } catch (err) {
     console.error('active-pos error:', err);
@@ -1025,7 +1063,7 @@ router.post('/', authenticate, requireInwardWrite, async (req, res) => {
       // Direct / cash purchase - Stores chooses where the material is bound
       // (a unit or an owner department; required). Resolved + labelled
       // server-side so the assignment is trusted, mirroring the PO flow.
-      const assigned = await resolveDirectIssuedTo(data, b);
+      const assigned = await resolveDirectIssuedTo(data, b, { allowCentral: !data.manualPoNumber });
       if (!assigned.ok) return res.status(400).json({ error: assigned.error });
       // A PO receipt snapshots its PR number(s) from the order above; a
       // hand-entered one has no order to read them off, so Stores types them.
@@ -1215,7 +1253,7 @@ router.post('/cash-bulk', authenticate, requireInwardWrite, async (req, res) => 
     // Shared assign-to for the whole cash batch (a unit or an owner department;
     // required) - resolved + labelled server-side, mirroring the PO flow.
     const issuedTo = {};
-    const assigned = await resolveDirectIssuedTo(issuedTo, b);
+    const assigned = await resolveDirectIssuedTo(issuedTo, b, { allowCentral: !(b.manualPoNumber || '').trim() });
     if (!assigned.ok) return res.status(400).json({ error: assigned.error });
 
     // Validate the linked cash purchase PR if provided.
@@ -1469,8 +1507,9 @@ router.patch('/:id', authenticate, async (req, res) => {
       // Re-resolve the unit/dept + label server-side from what was picked. An
       // owner is required here too, so a legacy row still sitting in the general
       // pool has to be assigned before any other edit to it will save.
-      if (b.issuedToUnitId !== undefined || b.issuedToDept !== undefined) {
-        const assigned = await resolveDirectIssuedTo(patch, b);
+      if (b.issuedToUnitId !== undefined || b.issuedToDept !== undefined || b.issuedToCentral !== undefined) {
+        const manualPo = b.manualPoNumber !== undefined ? (b.manualPoNumber || '').trim() : row.manualPoNumber;
+        const assigned = await resolveDirectIssuedTo(patch, b, { allowCentral: !manualPo });
         if (!assigned.ok) return res.status(400).json({ error: assigned.error });
       }
     }

@@ -8,7 +8,7 @@ const {
 } = require('../middleware/rbac');
 const { auditLog } = require('../middleware/audit');
 const { msdsUpload, prSpecsUpload, publicUrlFor } = require('../middleware/upload');
-const { findActiveTwin, normalizeProductName } = require('../utils/productResolve');
+const { findActiveTwin, normalizeProductName, productSearchWhere } = require('../utils/productResolve');
 const { buildStoreStatement } = require('../utils/registerReports');
 
 // Names are compared ignoring case / spaces / punctuation, so "Araldite AV 138M"
@@ -134,7 +134,7 @@ const PRODUCT_FIELD_LABELS = {
 // RAPS products list excludes FIM-only items - those belong on the FIM Status tab.
 // A product is "FIM-only" when every batch it has is isFim=true. Products with no
 // batches yet (newly created, never inwarded) stay visible so Stores can manage them.
-function buildProductListWhere({ search, category, masterData, stock }) {
+async function buildProductListWhere({ search, category, masterData, stock }) {
   // Customer property (FIM) is not a catalogue material - see
   // Product.isCustomerProperty. The batch-shaped condition below predates the
   // flag and is kept alongside it so any row the backfill could not classify
@@ -152,15 +152,9 @@ function buildProductListWhere({ search, category, masterData, stock }) {
       },
     ],
   };
-  if (search) {
-    where.AND.push({
-      OR: [
-        { name: { contains: search, mode: 'insensitive' } },
-        { sku: { contains: search, mode: 'insensitive' } },
-        { materialCode: { contains: search, mode: 'insensitive' } },
-      ],
-    });
-  }
+  // Any words in any order, ignoring case / spaces - see productSearchWhere.
+  const searchClause = await productSearchWhere(prisma, search);
+  if (searchClause) where.AND.push(searchClause);
   if (category) where.category = category;
   // Master Data screen filter: only products whose master data hasn't been
   // added/completed yet (the ones that block Stores inward until enriched).
@@ -186,7 +180,7 @@ router.get('/', authenticate, async (req, res) => {
     };
     const orderBy = sortPresets[sort] || sortPresets.name;
 
-    const where = buildProductListWhere({ search, category, masterData, stock });
+    const where = await buildProductListWhere({ search, category, masterData, stock });
 
     const wantUnitStock = includeUnitStock === 'true' || includeUnitStock === '1';
     const wantMir = includeMir === 'true' || includeMir === '1';
@@ -315,8 +309,10 @@ router.get('/fim-status', authenticate, async (req, res) => {
     const where = { isFim: true };
     if (unitId) where.assignedToUnitId = unitId;
     if (search) {
+      const materialClause = await productSearchWhere(prisma, search);
       where.OR = [
-        { product: { name: { contains: search, mode: 'insensitive' } } },
+        { product: materialClause || { name: { contains: search, mode: 'insensitive' } } },
+        { sourceInwardGatePass: { fimNumber: { contains: search, mode: 'insensitive' } } },
         { sourceInwardGatePass: { customerName: { contains: search, mode: 'insensitive' } } },
         { sourceInwardGatePass: { passNumber: { contains: search, mode: 'insensitive' } } },
       ];
@@ -397,7 +393,7 @@ router.get('/categories', authenticate, async (req, res) => {
 router.get('/store-statement', authenticate, async (req, res) => {
   try {
     const { scope, search, category } = req.query;
-    const baseWhere = buildProductListWhere({ search, category });
+    const baseWhere = await buildProductListWhere({ search, category });
     const report = await buildStoreStatement(prisma, { scope, baseWhere });
     res.json(report);
   } catch (error) {
@@ -416,7 +412,7 @@ router.get('/store-statement', authenticate, async (req, res) => {
 router.get('/export', authenticate, async (req, res) => {
   try {
     const { search, category, masterData, sort } = req.query;
-    const where = buildProductListWhere({ search, category, masterData });
+    const where = await buildProductListWhere({ search, category, masterData });
 
     const sortPresets = {
       name: [{ name: 'asc' }],

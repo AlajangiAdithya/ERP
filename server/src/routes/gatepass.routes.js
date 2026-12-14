@@ -3,7 +3,7 @@ const express = require('express');
 const prisma = require('../config/db');
 const { authenticate } = require('../middleware/auth');
 const { authorize } = require('../middleware/rbac');
-const { fimGpUpload, fimTestReportUpload, publicUrlFor } = require('../middleware/upload');
+const { fimGpUpload, fimTestReportUpload, gatePassReceiptUpload, publicUrlFor } = require('../middleware/upload');
 const {
   generateSequentialNumber, generateGatePassNumber, paginate, applyDateFilter, isUniqueViolation,
   withDocRetry, generateFimProductSku, normalizeMaterialType,
@@ -1030,17 +1030,40 @@ router.put('/:id/store-approve', authenticate, authorize('STORE_MANAGER', 'ADMIN
 // with Accounts (not Stores) on outward OUTSIDE passes - Stores only supplies the
 // Transportation column at its own step.
 // (Replaces the old /accounts-approve for v2; legacy rows still use /accounts-approve below.)
-router.put('/:id/accounts-invoice', authenticate, authorize('ACCOUNTING', 'FINANCE', 'ADMIN'), async (req, res) => {
+// Multipart (field `receipt` = the gate pass receipt, PDF or image - required)
+// or JSON. `passType` lets Accounts correct the pass type (Returnable /
+// Non-Returnable / Delivery Challan / Invoice); it is applied to the pass and to
+// every RAPS line - FIM lines always stay Delivery Challan.
+const acceptReceipt = (req, res, next) => gatePassReceiptUpload.single('receipt')(req, res, (err) => {
+  if (err) return res.status(400).json({ error: err.message || 'Receipt upload failed' });
+  next();
+});
+// Multipart sends every field as text; the item list arrives as JSON.
+const parseJsonField = (v) => {
+  if (typeof v !== 'string') return v;
+  try { return JSON.parse(v); } catch { return undefined; }
+};
+
+router.put('/:id/accounts-invoice', authenticate, authorize('ACCOUNTING', 'FINANCE', 'ADMIN'), acceptReceipt, async (req, res) => {
   try {
-    const { invoiceNo, dcNo, remarks, accountsDelayRemark, items: itemUpdates } = req.body || {};
+    const { invoiceNo, dcNo, remarks, accountsDelayRemark, passType: rawPassType } = req.body || {};
+    const itemUpdates = parseJsonField(req.body?.items);
 
     const existing = await prisma.gatePass.findUnique({
       where: { id: req.params.id },
-      include: { items: { select: { id: true } } },
+      include: { items: { select: { id: true, sourceInwardGatePassItemId: true } } },
     });
     if (!existing) return res.status(404).json({ error: 'Gate pass not found' });
     if (existing.kind !== 'OUTSIDE') {
       return res.status(400).json({ error: 'Invoice step applies to OUTSIDE gate passes only' });
+    }
+    const passType = rawPassType ? String(rawPassType) : null;
+    if (passType && !PASS_TYPES.includes(passType)) {
+      return res.status(400).json({ error: 'Invalid gate pass type' });
+    }
+    const receiptUrl = req.file ? publicUrlFor('gatepass-receipts', req.file.filename) : null;
+    if (!receiptUrl && !existing.accountsReceiptUrl) {
+      return res.status(400).json({ error: 'Attach the gate pass receipt (PDF or photo) before forwarding.' });
     }
     if (existing.status !== 'PENDING_ACCOUNTS') {
       return res.status(400).json({ error: 'Gate pass is not awaiting Accounts' });
@@ -1080,10 +1103,31 @@ router.put('/:id/accounts-invoice', authenticate, authorize('ACCOUNTING', 'FINAN
       );
     }
 
+    // Pass type corrected by Accounts: the pass and its RAPS lines follow; FIM
+    // lines (customer property going back) stay Delivery Challan.
+    if (passType && passType !== existing.passType) {
+      const rapsItemIds = existing.items.filter((it) => !it.sourceInwardGatePassItemId).map((it) => it.id);
+      if (rapsItemIds.length) {
+        await prisma.gatePassItem.updateMany({
+          where: { id: { in: rapsItemIds } },
+          data: {
+            itemPassType: passType,
+            ...(passType === 'RETURNABLE' ? {} : { probableReturnDate: null }),
+          },
+        });
+      }
+    }
+
     const updated = await prisma.gatePass.update({
       where: { id: req.params.id },
       data: {
         status: 'PENDING_STORE_REVIEW',
+        ...(passType ? { passType } : {}),
+        ...(receiptUrl ? {
+          accountsReceiptUrl: receiptUrl,
+          accountsReceiptName: req.file.originalname || null,
+          accountsReceiptAt: now,
+        } : {}),
         invoiceNo: invoiceNo?.trim() || existing.invoiceNo,
         dcNo: dcNo?.trim() || existing.dcNo,
         remarks: remarks?.trim() || existing.remarks,
@@ -1100,7 +1144,11 @@ router.put('/:id/accounts-invoice', authenticate, authorize('ACCOUNTING', 'FINAN
         action: 'ACCOUNTS_INVOICE',
         entity: 'GatePass',
         entityId: updated.id,
-        details: { passNumber: updated.passNumber, invoiceNo: updated.invoiceNo, dcNo: updated.dcNo },
+        details: {
+          passNumber: updated.passNumber, invoiceNo: updated.invoiceNo, dcNo: updated.dcNo,
+          ...(passType && passType !== existing.passType ? { passTypeFrom: existing.passType, passTypeTo: passType } : {}),
+          ...(receiptUrl ? { receipt: receiptUrl } : {}),
+        },
         ipAddress: req.ip,
       },
     });
@@ -1116,6 +1164,40 @@ router.put('/:id/accounts-invoice', authenticate, authorize('ACCOUNTING', 'FINAN
     res.json(updated);
   } catch (error) {
     console.error('Accounts invoice error:', error);
+    res.status(500).json({ error: 'Internal server error' });
+  }
+});
+
+// PUT /api/gatepasses/:id/accounts-receipt - Accounts replaces (or adds, on an
+// older pass) the gate pass receipt after the invoice step. Multipart field
+// `receipt` (PDF / PNG / JPG). Not allowed on a rejected pass.
+router.put('/:id/accounts-receipt', authenticate, authorize('ACCOUNTING', 'FINANCE', 'ADMIN'), acceptReceipt, async (req, res) => {
+  try {
+    if (!req.file) return res.status(400).json({ error: 'Choose the receipt file (PDF or photo).' });
+    const existing = await prisma.gatePass.findUnique({ where: { id: req.params.id }, select: { id: true, passNumber: true, status: true, kind: true, direction: true, accountsReceiptUrl: true } });
+    if (!existing) return res.status(404).json({ error: 'Gate pass not found' });
+    if (existing.direction !== 'OUTWARD' || existing.status === 'REJECTED') {
+      return res.status(400).json({ error: 'A receipt can only be attached to a live outward gate pass.' });
+    }
+    const url = publicUrlFor('gatepass-receipts', req.file.filename);
+    const updated = await prisma.gatePass.update({
+      where: { id: existing.id },
+      data: { accountsReceiptUrl: url, accountsReceiptName: req.file.originalname || null, accountsReceiptAt: new Date() },
+      include: GATEPASS_INCLUDE,
+    });
+    await prisma.auditLog.create({
+      data: {
+        userId: req.user.id,
+        action: 'GATE_PASS_RECEIPT',
+        entity: 'GatePass',
+        entityId: existing.id,
+        details: { passNumber: existing.passNumber, from: existing.accountsReceiptUrl, to: url },
+        ipAddress: req.ip,
+      },
+    });
+    res.json(updated);
+  } catch (error) {
+    console.error('Gate pass receipt error:', error);
     res.status(500).json({ error: 'Internal server error' });
   }
 });

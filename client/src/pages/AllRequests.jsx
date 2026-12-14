@@ -219,7 +219,7 @@ export default function AllRequests() {
                       {isOffsitePending ? (
                         <div className="flex items-center gap-2">
                           <Input
-                            type="number" min={0} className="w-24 text-center"
+                            type="number" min={0} step="any" className="w-24 text-center"
                             value={approveQtys[item.id] ?? item.quantity}
                             onChange={(e) => setApproveQtys((m) => ({ ...m, [item.id]: e.target.value }))}
                           />

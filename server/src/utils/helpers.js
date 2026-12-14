@@ -157,7 +157,9 @@ const generateSequentialNumber = async (prisma, kind, date = new Date()) => {
 // register, so any length and any leading zeros are kept. Returns null for
 // anything that isn't in that shape (legacy numbers), so callers can refuse to
 // renumber what they can't safely rebuild.
-const PO_NUMBER_RE = /^RAPS\/PO\/(\d{2}-\d{2})\/(\d+)$/;
+// The count may end in ONE optional letter ("270A") - Purchase's register uses
+// a suffix for a split/amended order.
+const PO_NUMBER_RE = /^RAPS\/PO\/(\d{2}-\d{2})\/(\d+[A-Z]?)$/;
 
 const parsePoNumber = (value) => {
   const m = PO_NUMBER_RE.exec(String(value || '').trim());
@@ -169,15 +171,17 @@ const parsePoNumber = (value) => {
 // as typed (no padding, no stripping).
 const buildPoNumber = (fy, count) => `RAPS/PO/${fy}/${count}`;
 
-// Accepts the count as typed: digits only, any length (capped generously), not
-// all zeros. Leading zeros are preserved.
+// Accepts the count as typed: digits (any length, capped generously, not all
+// zeros, leading zeros kept) plus an OPTIONAL single letter, stored in capitals:
+// "270" or "270A". Returns null for anything else.
 const PO_COUNT_MAX_DIGITS = 12;
 const normalisePoCount = (raw) => {
-  const s = String(raw ?? '').trim();
-  if (!/^\d+$/.test(s)) return null;
-  if (s.length > PO_COUNT_MAX_DIGITS) return null;
-  if (/^0+$/.test(s)) return null;
-  return s;
+  const m = /^(\d+)\s*([A-Za-z]?)$/.exec(String(raw ?? '').trim());
+  if (!m) return null;
+  const [, digits, letter] = m;
+  if (digits.length > PO_COUNT_MAX_DIGITS) return null;
+  if (/^0+$/.test(digits)) return null;
+  return `${digits}${letter.toUpperCase()}`;
 };
 
 // What an order with no number yet reads as, everywhere it is printed or

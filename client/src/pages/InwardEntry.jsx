@@ -15,6 +15,7 @@ import Input, { Select, Textarea } from '../components/ui/Input';
 import Modal from '../components/ui/Modal';
 import Badge from '../components/ui/Badge';
 import PageHero from '../components/shared/PageHero';
+import { matchesSearch, productSearchFields } from '../utils/smartSearch';
 import DateRangeFilter from '../components/shared/DateRangeFilter';
 import RegisterDownload from '../components/shared/RegisterDownload';
 import FimStatusRegister from '../components/fim/FimStatusRegister';
@@ -946,10 +947,20 @@ function InwardSheet({ rows, canWrite, canEdit, isQC, canWaiveQc, canApproveQc, 
 // The choice is mandatory (the server refuses an unassigned hand-entered row):
 // nothing typed in by hand has a PR to inherit an owner from, and material left
 // in the general pool never showed up against the unit that actually consumed it.
-function AssignToSelect({ units, value, onChange, className }) {
+//
+// Cash purchases may also go to Central Stores: common stock nobody owns, which
+// any unit or department can draw on an MIV. Not offered for an existing PO
+// typed in by hand - that still has a real owner.
+const CENTRAL_STORES_LABEL = 'Central Stores';
+function AssignToSelect({ units, value, onChange, className, allowCentral = false }) {
   return (
     <Select label="Assign to *" value={value} onChange={(e) => onChange(e.target.value)} className={className}>
       <option value="">- Select the unit / department -</option>
+      {allowCentral && (
+        <optgroup label="Stores">
+          <option value="central">Central Stores (common stock - anyone can use)</option>
+        </optgroup>
+      )}
       {units.length > 0 && (
         <optgroup label="Units">
           {units.map((u) => <option key={u.id} value={`unit:${u.id}`}>{u.name} ({u.code})</option>)}
@@ -1001,7 +1012,8 @@ function NewInwardModal({ editRow, onClose, onSaved }) {
   // "unit:<id>" / "dept:<name>" / "" (general pool).
   const [assignTo, setAssignTo] = useState(
     editRow?.issuedToUnitId ? `unit:${editRow.issuedToUnitId}`
-      : editRow?.issuedToDept ? `dept:${editRow.issuedToDept}` : '',
+      : editRow?.issuedToDept ? `dept:${editRow.issuedToDept}`
+        : editRow?.issuedToLabel === CENTRAL_STORES_LABEL ? 'central' : '',
   );
   const [poId, setPoId] = useState('');
   // Multi-line PO receipt: sel[poItemId] = { qty, batchNo, dateOfExpiry }. A key's
@@ -1080,7 +1092,11 @@ function NewInwardModal({ editRow, onClose, onSaved }) {
   }, [isDirect]);
 
   const po = pos.find((p) => p.id === poId);
-  const remainingOf = (it) => (it.quantity || 0) - (it.receivedQty || 0);
+  // Server counts everything already entered in the MIR register (pending QC
+  // included), so a delivery already logged isn't offered again.
+  const remainingOf = (it) => (it.remainingQty != null
+    ? it.remainingQty
+    : (it.quantity || 0) - (it.enteredQty ?? it.receivedQty ?? 0));
   const toggleLine = (it) => setSel((prev) => {
     const next = { ...prev };
     if (next[it.id]) { delete next[it.id]; return next; }
@@ -1108,11 +1124,9 @@ function NewInwardModal({ editRow, onClose, onSaved }) {
     materialType: p.category || '',
     purchaseRequestItemId: null,
   });
-  const matchProducts = (q) => (q
-    ? products.filter((p) =>
-        p.name.toLowerCase().includes(q.toLowerCase()) ||
-        (p.materialCode || '').toLowerCase().includes(q.toLowerCase()) ||
-        (p.sku || '').toLowerCase().includes(q.toLowerCase()))
+  // Any words in any order, ignoring case / spaces (utils/smartSearch).
+  const matchProducts = (q) => (q && q.trim()
+    ? products.filter((p) => matchesSearch(q, productSearchFields(p)))
     : []);
 
   const submit = async () => {
@@ -1163,6 +1177,10 @@ function NewInwardModal({ editRow, onClose, onSaved }) {
     // Decode the assign-to picker into the unit / dept the server resolves.
     const issuedToUnitId = assignTo.startsWith('unit:') ? assignTo.slice(5) : null;
     const issuedToDept = assignTo.startsWith('dept:') ? assignTo.slice(5) : null;
+    const issuedToCentral = assignTo === 'central';
+    if (issuedToCentral && isManualPo) {
+      return setError('Central Stores is only for cash purchases - an existing PO must be assigned to its unit or department.');
+    }
     setSaving(true);
     try {
       if (isEdit) {
@@ -1180,7 +1198,7 @@ function NewInwardModal({ editRow, onClose, onSaved }) {
           // none of those three is sent.
           ...(editRow.purchaseOrderId ? {} : {
             productId: editProductId,
-            supplierName: f.supplierName, issuedToUnitId, issuedToDept,
+            supplierName: f.supplierName, issuedToUnitId, issuedToDept, issuedToCentral,
             manualPoNumber: f.manualPoNumber.trim() || null,
             prNumbers: f.prNumbers.trim(),
           }),
@@ -1223,6 +1241,7 @@ function NewInwardModal({ editRow, onClose, onSaved }) {
           // Stores-chosen assignment (unit / owner dept / general pool), shared.
           issuedToUnitId,
           issuedToDept,
+          issuedToCentral,
           // Link to a cash purchase PR if selected.
           cashPurchaseRequestId: isCash && cashPrId ? cashPrId : null,
           items: items.map((it) => ({
@@ -1291,7 +1310,7 @@ function NewInwardModal({ editRow, onClose, onSaved }) {
                             <div className="min-w-0 flex-1">
                               <div className="text-[13px] font-medium text-navy-800">{it.productName}</div>
                               <div className="text-[11px] text-gray-500">
-                                Ordered {fmtQty(it.quantity)} {it.productUnit} · Received {fmtQty(it.receivedQty || 0)} · <span className={rem > 0 ? 'text-emerald-600 font-semibold' : 'text-gray-400'}>Remaining {fmtQty(rem)}</span>
+                                Ordered {fmtQty(it.quantity)} {it.productUnit} · Already entered {fmtQty(it.enteredQty ?? it.receivedQty ?? 0)} · <span className={rem > 0 ? 'text-emerald-600 font-semibold' : 'text-gray-400'}>Remaining {fmtQty(rem)}</span>
                               </div>
                               {it.issuedToLabel && (
                                 <div className="mt-0.5 inline-flex items-center gap-1 text-[10px] font-semibold text-navy-600">
@@ -1556,8 +1575,8 @@ function NewInwardModal({ editRow, onClose, onSaved }) {
                   </button>
                 </div>
 
-                <AssignToSelect units={units} value={assignTo} onChange={setAssignTo} />
-                <p className="-mt-1 text-[11px] text-gray-400">Required - pick the unit or department this purchase is for; stock is reserved to it on inward. A PO receipt inherits this from the requisition, but a cash purchase or an existing PO typed in here has nothing to inherit, so it has to be named. Every item above is recorded under one shared MIR number.</p>
+                <AssignToSelect units={units} value={assignTo} onChange={setAssignTo} allowCentral={isCash} />
+                <p className="-mt-1 text-[11px] text-gray-400">Required - pick the unit or department this purchase is for; stock is reserved to it on inward. For a cash purchase Stores keeps as common stock, pick Central Stores - any unit or department can then draw it. A PO receipt inherits this from the requisition, but a cash purchase or an existing PO typed in here has nothing to inherit, so it has to be named. Every item above is recorded under one shared MIR number.</p>
               </div>
             )}
           </FormBlock>
@@ -1646,7 +1665,7 @@ function NewInwardModal({ editRow, onClose, onSaved }) {
                 </div>
                 <Input label="Supplier / Customer" value={f.supplierName} onChange={(e) => set('supplierName', e.target.value)} placeholder="Who supplied it" />
                 <div className="space-y-1">
-                  <AssignToSelect units={units} value={assignTo} onChange={setAssignTo} />
+                  <AssignToSelect units={units} value={assignTo} onChange={setAssignTo} allowCentral={isCash && !f.manualPoNumber.trim()} />
                   <p className="text-[11px] text-gray-400">Required - stock is reserved to whoever is named here on inward. An older entry left in the general pool has to be assigned before this row will save.</p>
                 </div>
               </>
@@ -2975,7 +2994,7 @@ function FromGatePassMode({ canEdit }) {
 let inwardRowSeq = 0;
 const blankInwardItem = () => ({
   _key: `row-${++inwardRowSeq}`,
-  description: '', quantity: 1, unit: 'pcs',
+  description: '', quantity: '', unit: 'pcs',
   dispatchedTo: '', itemPurpose: '', probableReturnDate: '',
   itemPassType: 'RETURNABLE', gatePassDetails: '', transportation: '',
   contactPersonDetails: '', remarks: '',

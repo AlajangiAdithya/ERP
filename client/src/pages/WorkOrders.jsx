@@ -17,9 +17,9 @@ import Input, { Textarea, Select } from '../components/ui/Input';
 import { UOM_OPTIONS } from '../utils/units';
 import Badge from '../components/ui/Badge';
 import Modal from '../components/ui/Modal';
-import DateRangeFilter from '../components/shared/DateRangeFilter';
 import StatsCard from '../components/shared/StatsCard';
 import PageHero from '../components/shared/PageHero';
+import WorkOrdersMonthlyChart from '../components/workorders/WorkOrdersMonthlyChart';
 import SearchBar from '../components/shared/SearchBar';
 import { formatDate, formatDateTime } from '../utils/formatters';
 import { reasonError } from '../utils/reasonValidation';
@@ -287,8 +287,21 @@ export default function WorkOrders() {
   const [customer, setCustomer] = useState('ALL');
   const [unitId, setUnitId] = useState('ALL');
   const [type, setType] = useState('ALL');
-  const [fromDate, setFromDate] = useState('');
-  const [toDate, setToDate] = useState('');
+  // Month filter ("2026-12") - work orders are reviewed month by month, so a
+  // single month picker replaces the free From / To range. The range the filter
+  // below works on is derived from it.
+  const [month, setMonth] = useState('');
+  const fromDate = month ? `${month}-01` : '';
+  const toDate = month
+    ? (() => {
+        const [y, m] = month.split('-').map(Number);
+        const last = new Date(y, m, 0).getDate();
+        return `${month}-${String(last).padStart(2, '0')}`;
+      })()
+    : '';
+  const monthLabel = month
+    ? new Date(`${month}-01T00:00:00`).toLocaleDateString('en-IN', { month: 'long', year: 'numeric' })
+    : '';
   const [sortBy, setSortBy] = useState('urgency'); // how the visible list is ordered
   const [showFilters, setShowFilters] = useState(false); // collapse advanced filters by default
   const [quickFilter, setQuickFilter] = useState(null); // card drill-down: overdue | due7 | due30 | pdc3m | needsUnit
@@ -389,7 +402,7 @@ export default function WorkOrders() {
     + (quickFilter ? 1 : 0);
   const clearFilters = () => {
     setActiveTab('ALL'); setSearch(''); setCustomer('ALL'); setUnitId('ALL');
-    setType('ALL'); setFromDate(''); setToDate(''); setQuickFilter(null);
+    setType('ALL'); setMonth(''); setQuickFilter(null);
   };
   // Card click → toggle that drill-down (click the active card again to clear).
   const toggleQuick = (key) => setQuickFilter((cur) => (cur === key ? null : key));
@@ -510,11 +523,11 @@ export default function WorkOrders() {
     if (customer !== 'ALL') bits.push(`Customer: ${customer}`);
     if (unitId !== 'ALL') bits.push(`Unit: ${unitLabel}`);
     if (type !== 'ALL') bits.push(`Order type: ${type}`);
-    if (fromDate || toDate) bits.push(`Order date: ${fromDate || 'any'} to ${toDate || 'any'}`);
+    if (month) bits.push(`Order month: ${monthLabel}`);
     if (search.trim()) bits.push(`Search: ${search.trim()}`);
     if (quickFilter && QUICK_FILTERS[quickFilter]) bits.push(QUICK_FILTERS[quickFilter].label);
     return bits;
-  }, [activeTab, customer, unitId, type, fromDate, toDate, search, quickFilter, unitOptions]);
+  }, [activeTab, customer, unitId, type, month, monthLabel, search, quickFilter, unitOptions]);
 
   // ── Export exactly the rows on screen (every filter + the card drill-down +
   // the active sort), never the whole table. The workbook opens with a short
@@ -661,6 +674,11 @@ export default function WorkOrders() {
           active={quickFilter === 'needsUnit'}
         />
       </div>
+
+      {/* Supply Chain / Admin: how many orders went out to each unit, per month. */}
+      {(role === 'SUPPLY_CHAIN' || role === 'ADMIN') && !loading && (
+        <WorkOrdersMonthlyChart workOrders={workOrders} />
+      )}
 
       <Card className="p-4 space-y-4">
         {/* Search + sort + filters toggle + export + view toggle. Advanced
@@ -822,8 +840,21 @@ export default function WorkOrders() {
               </Select>
             )}
             <div>
-              <span className="block text-[13px] font-semibold text-navy-700 mb-1.5">Order date</span>
-              <DateRangeFilter fromDate={fromDate} toDate={toDate} onFromChange={setFromDate} onToChange={setToDate} />
+              <label htmlFor="wo-month" className="block text-[13px] font-semibold text-navy-700 mb-1.5">Order month</label>
+              <div className="flex items-center gap-2">
+                <input
+                  id="wo-month"
+                  type="month"
+                  value={month}
+                  onChange={(e) => setMonth(e.target.value)}
+                  className="px-3 py-2 border border-gray-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-navy-500 focus:border-navy-500"
+                />
+                {month && (
+                  <button type="button" onClick={() => setMonth('')} className="text-xs font-medium text-blue-700 hover:underline">
+                    All months
+                  </button>
+                )}
+              </div>
             </div>
           </div>
         )}

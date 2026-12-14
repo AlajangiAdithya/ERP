@@ -81,10 +81,22 @@ const prSpecsUpload = multer({
   limits: { fileSize: SIZE_DOC },
 });
 
+// Supplier quotations arrive as PDFs, photos / scans, or Word files.
+const quotationFileFilter = (_req, file, cb) => {
+  const ok = [
+    'application/pdf', 'image/png', 'image/jpeg', 'image/jpg',
+    'application/msword',
+    'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  ];
+  const extOk = /\.(pdf|png|jpe?g|docx?)$/i.test(file.originalname || '');
+  if (extOk && (ok.includes(file.mimetype) || file.mimetype === 'application/octet-stream')) return cb(null, true);
+  cb(new Error('Quotation must be a PDF, an image (PNG / JPG) or a Word file (DOC / DOCX)'), false);
+};
+
 const quotationUpload = multer({
   storage: makeStorage('quotations'),
-  fileFilter: pdfOnly,
-  limits: { fileSize: SIZE_PDF },
+  fileFilter: quotationFileFilter,
+  limits: { fileSize: SIZE_DOC },
 });
 
 const qcDocsUpload = multer({
@@ -149,6 +161,14 @@ const supplierAssessmentUpload = multer({
   storage: makeStorage('supplier-assessments'),
   fileFilter: pdfOnly,
   limits: { fileSize: SIZE_PDF },
+});
+
+// Gate pass receipt Accounts attaches at the invoice step - a PDF or a photo /
+// scan (PNG / JPG). Downloaded along with the gate pass PDF everywhere.
+const gatePassReceiptUpload = multer({
+  storage: makeStorage('gatepass-receipts'),
+  fileFilter: pdfOrImage,
+  limits: { fileSize: SIZE_DOC },
 });
 
 // Customer's INWARD gate-pass PDF (FIM document - original or duplicate copy
@@ -227,6 +247,7 @@ const msdsUpload = multer({
 const publicUrlFor = (subdir, filename) => `/uploads/${subdir}/${filename}`;
 
 module.exports = {
+  gatePassReceiptUpload,
   prSpecsUpload,
   quotationUpload,
   qcDocsUpload,

@@ -2,7 +2,7 @@ import { useState, useEffect, useMemo, useRef } from 'react';
 import {
   Truck, CreditCard, CheckCircle, Eye, PackagePlus,
   ChevronRight, ChevronDown, Phone, Building2, FileText, Package, Layers, Clock,
-  Upload, Trash2, Handshake, XCircle, AlertTriangle, Pencil, History, Hash, Undo2,
+  Upload, Trash2, Handshake, XCircle, AlertTriangle, Pencil, History, Hash, Undo2, Lock,
 } from 'lucide-react';
 import api from '../api/axios';
 import { useAuth } from '../context/AuthContext';
@@ -15,7 +15,7 @@ import Modal from '../components/ui/Modal';
 import Input from '../components/ui/Input';
 import { formatDateTime } from '../utils/formatters';
 import {
-  canAssignPoNumber, canEditPoNumber, currentFinancialYear, parsePoNumber,
+  canAssignPoNumber, canEditPoNumber, currentFinancialYear, parsePoNumber, splitPoCount,
   isValidPoCount, PO_COUNT_MAX_DIGITS,
   PO_NUMBER_PENDING_LABEL, PO_NUMBER_FILL_LABEL, poNumberLabel,
 } from '../utils/roles';
@@ -25,6 +25,7 @@ import { SlaNotice, SlaDelayRemark } from '../components/shared/SlaGate';
 import TatBadge from '../components/shared/TatBadge';
 import PageHero from '../components/shared/PageHero';
 import ExportExcelButton from '../components/shared/ExportExcelButton';
+import RegisterDownload from '../components/shared/RegisterDownload';
 
 const formatCurrency = (amt) => `₹${Number(amt || 0).toLocaleString('en-IN')}`;
 
@@ -45,6 +46,33 @@ const statusColor = (s) => ({
   COMPLETED: 'green',
   CLOSED: 'gray',
 }[s] || 'gray');
+
+// Closure identification. A PO is closed once Purchase closes it (COMPLETED =
+// everything received and paid, CLOSED = force-closed). An open PO whose every
+// line has come in is flagged so Purchase knows it is waiting to be closed.
+const CLOSED_PO_STATUSES = ['COMPLETED', 'CLOSED'];
+const isPoClosed = (o) => CLOSED_PO_STATUSES.includes(o?.status);
+const isPoAllReceived = (o) => {
+  const items = o?.items || [];
+  return items.length > 0 && items.every((it) => (it.receivedQty || 0) >= (it.quantity || 0) - 1e-9);
+};
+function ClosureTag({ order }) {
+  if (isPoClosed(order)) {
+    return (
+      <span className="inline-flex items-center gap-1 text-[11px] font-bold uppercase tracking-wide text-white bg-gray-700 rounded px-1.5 py-0.5">
+        <Lock size={10} /> Closed{order.forceClosed ? ' (force)' : ''}
+      </span>
+    );
+  }
+  if (isPoAllReceived(order)) {
+    return (
+      <span className="text-[11px] font-semibold text-emerald-800 bg-emerald-50 border border-emerald-200 rounded px-1.5 py-0.5">
+        All received - ready to close
+      </span>
+    );
+  }
+  return null;
+}
 
 const statusLabel = (s) => ({
   PENDING_ACCOUNTING: 'Awaiting Accounting',
@@ -809,9 +837,47 @@ function TaxSummary({ amount, taxChoice, customTax }) {
 // The count is pre-filled with the next unused one for that year, but it is only
 // a suggestion: Purchase are copying from their own PO register, where gaps and
 // out-of-order numbers are normal. Duplicates are what the server refuses.
+// PO number count as two boxes: the running number (digits, usually 3) and an
+// OPTIONAL single letter after it - "270" or "270A". The letter box can stay empty.
+function PoCountInput({ prefix, digits, letter, onDigits, onLetter, onEnter, autoFocus }) {
+  const boxCls = 'px-3 py-2 bg-white border border-navy-200 text-sm font-mono text-navy-800 placeholder:text-gray-300 focus:outline-none focus:ring-2 focus:ring-blue-500/25 focus:border-blue-600';
+  return (
+    <div className="flex items-stretch">
+      <span className="inline-flex items-center px-3 rounded-l-lg border border-r-0 border-navy-200 bg-navy-50 text-sm font-mono text-gray-600">
+        {prefix}
+      </span>
+      <input
+        type="text"
+        inputMode="numeric"
+        value={digits}
+        onChange={(e) => onDigits(e.target.value.replace(/[^\d]/g, ''))}
+        onKeyDown={(e) => { if (e.key === 'Enter') onEnter?.(); }}
+        maxLength={PO_COUNT_MAX_DIGITS}
+        placeholder="000"
+        autoFocus={autoFocus}
+        aria-label="PO number digits"
+        className={`w-24 border-r-0 ${boxCls}`}
+      />
+      <input
+        type="text"
+        value={letter}
+        onChange={(e) => onLetter(e.target.value.replace(/[^A-Za-z]/g, '').slice(-1).toUpperCase())}
+        onKeyDown={(e) => { if (e.key === 'Enter') onEnter?.(); }}
+        maxLength={1}
+        placeholder="A"
+        aria-label="Optional letter after the PO number"
+        title="Optional letter after the number, e.g. 270A - leave empty if there isn't one"
+        className={`w-12 text-center rounded-r-lg ${boxCls}`}
+      />
+    </div>
+  );
+}
+
 function AssignPoNumberForm({ order, onCancel, onDone }) {
   const [fy, setFy] = useState(currentFinancialYear());
-  const [count, setCount] = useState('');
+  const [digits, setDigits] = useState('');
+  const [letter, setLetter] = useState('');
+  const count = `${digits}${letter}`;
   const [suggested, setSuggested] = useState(null);
   const [loadingSuggestion, setLoadingSuggestion] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -830,7 +896,7 @@ function AssignPoNumberForm({ order, onCancel, onDone }) {
       .then(({ data }) => {
         if (cancelled) return;
         setSuggested(data.count);
-        setCount((c) => (c === '' ? String(data.count) : c));
+        setDigits((d) => (d === '' ? String(data.count) : d));
       })
       .catch(() => { if (!cancelled) setSuggested(null); })
       .finally(() => { if (!cancelled) setLoadingSuggestion(false); });
@@ -903,27 +969,22 @@ function AssignPoNumberForm({ order, onCancel, onDone }) {
           <label className="block text-[13px] font-semibold text-navy-700 mb-1.5">
             PO number <span className="text-brand-red">*</span>
           </label>
-          <div className="flex items-stretch">
-            <span className="inline-flex items-center px-3 rounded-l-lg border border-r-0 border-navy-200 bg-navy-50 text-sm font-mono text-gray-600">
-              {fyValid ? `RAPS/PO/${fy.trim()}/` : 'RAPS/PO/…/'}
-            </span>
-            <input
-              type="text"
-              inputMode="numeric"
-              value={count}
-              onChange={(e) => setCount(e.target.value.replace(/[^\d]/g, ''))}
-              onKeyDown={(e) => { if (e.key === 'Enter' && canSubmit) submit(); }}
-              maxLength={PO_COUNT_MAX_DIGITS}
-              autoFocus
-              className="w-40 px-3.5 py-2 bg-white border border-navy-200 rounded-r-lg text-sm font-mono text-navy-800 focus:outline-none focus:ring-2 focus:ring-blue-500/25 focus:border-blue-600"
-            />
-          </div>
+          <PoCountInput
+            prefix={fyValid ? `RAPS/PO/${fy.trim()}/` : 'RAPS/PO/…/'}
+            digits={digits}
+            letter={letter}
+            onDigits={setDigits}
+            onLetter={setLetter}
+            onEnter={() => { if (canSubmit) submit(); }}
+            autoFocus
+          />
           <p className="mt-1 text-xs text-gray-500">
             {loadingSuggestion
               ? 'Checking the last number used…'
               : suggested != null
                 ? `Next unused in ${fy.trim()}: ${suggested}`
                 : 'Type the count from your register.'}
+            {' '}The letter box is optional (e.g. 270A).
           </p>
         </div>
       </div>
@@ -965,7 +1026,10 @@ function AssignPoNumberForm({ order, onCancel, onDone }) {
 // "Number history" panel - past renames must stay visible.
 function RenumberPoForm({ order, onCancel, onDone }) {
   const parsed = parsePoNumber(order.orderNumber);
-  const [count, setCount] = useState(parsed ? parsed.count : '');
+  const initial = splitPoCount(parsed ? parsed.count : '');
+  const [digits, setDigits] = useState(initial.digits);
+  const [letter, setLetter] = useState(initial.letter);
+  const count = `${digits}${letter}`;
   const [reason, setReason] = useState('');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
@@ -1028,20 +1092,14 @@ function RenumberPoForm({ order, onCancel, onDone }) {
           <label className="block text-[13px] font-semibold text-navy-700 mb-1.5">
             New number <span className="font-normal text-gray-500">(only the count changes)</span>
           </label>
-          <div className="flex items-stretch">
-            <span className="inline-flex items-center px-3 rounded-l-lg border border-r-0 border-navy-200 bg-navy-50 text-sm font-mono text-gray-600">
-              {parsed.prefix}
-            </span>
-            <input
-              type="text"
-              inputMode="numeric"
-              value={count}
-              onChange={(e) => setCount(e.target.value.replace(/[^\d]/g, ''))}
-              maxLength={PO_COUNT_MAX_DIGITS}
-              autoFocus
-              className="w-40 px-3.5 py-2 bg-white border border-navy-200 rounded-r-lg text-sm font-mono text-navy-800 focus:outline-none focus:ring-2 focus:ring-blue-500/25 focus:border-blue-600"
-            />
-          </div>
+          <PoCountInput
+            prefix={parsed.prefix}
+            digits={digits}
+            letter={letter}
+            onDigits={setDigits}
+            onLetter={setLetter}
+            autoFocus
+          />
         </div>
         <div className="text-sm pb-2">
           <span className="text-gray-500">Current: </span>
@@ -1758,7 +1816,7 @@ function OrderDetailModal({ order, onClose, onUpdated, onReloadOrder, userRole }
             )}
           </div>
           <div><span className="text-gray-500">Supplier:</span> <span className="font-medium">{order.supplierName}</span></div>
-          <div><span className="text-gray-500">Status:</span> <Badge color={statusColor(order.status)}>{statusLabel(order.status)}</Badge></div>
+          <div><span className="text-gray-500">Status:</span> <Badge color={statusColor(order.status)}>{statusLabel(order.status)}</Badge> <ClosureTag order={order} /></div>
           <div><span className="text-gray-500">Total:</span> <span className="font-bold text-navy-700">{formatCurrency(order.totalAmount)}</span></div>
           {order.isUnion ? (
             <div className="col-span-2 md:col-span-2">
@@ -2576,7 +2634,7 @@ function SupplierGroup({ supplier, orders, onOpenOrder }) {
             const lastLot = (o.qcInspections || []).find(q => q.lotNumber);
             const arrivedPct = totalOrdered > 0 ? Math.min(100, (totalReceived / totalOrdered) * 100) : 0;
             return (
-            <div key={o.id} className="bg-white rounded-md p-3 border border-gray-100 hover:border-navy-200 transition-colors">
+            <div key={o.id} className={`rounded-md p-3 border transition-colors ${isPoClosed(o) ? 'bg-gray-50 border-gray-200 opacity-80' : 'bg-white border-gray-100 hover:border-navy-200'}`}>
               <div className="flex items-start justify-between gap-3">
                 <div className="flex-1 min-w-0">
                   <div className="flex items-center gap-2 flex-wrap">
@@ -2593,6 +2651,7 @@ function SupplierGroup({ supplier, orders, onOpenOrder }) {
                       {poNumberLabel(o)}
                     </button>
                     <Badge color={statusColor(o.status)}>{statusLabel(o.status)}</Badge>
+                    <ClosureTag order={o} />
                     {o.status === 'PENDING_ACCOUNTING' && <TatBadge since={o.createdAt} label="awaiting placement" />}
                     {lotCount > 0 && (
                       <span className="text-[11px] font-semibold text-amber-800 bg-amber-50 border border-amber-200 rounded px-1.5 py-0.5">
@@ -2768,6 +2827,8 @@ export default function PurchaseOrders() {
   const [search, setSearch] = useState('');
   const [fromDate, setFromDate] = useState('');
   const [toDate, setToDate] = useState('');
+  // Active (not closed) by default; Closed / All on demand.
+  const [closure, setClosure] = useState('open');
 
   const isPO = user?.role === 'PURCHASE_OFFICER';
   const isAdmin = user?.role === 'ADMIN';
@@ -2782,7 +2843,7 @@ export default function PurchaseOrders() {
   const fetchData = async () => {
     setLoading(true);
     try {
-      const params = { limit: 100, fromDate: fromDate || undefined, toDate: toDate || undefined };
+      const params = { limit: 100, fromDate: fromDate || undefined, toDate: toDate || undefined, closure };
       // "Awaiting PO number" isn't a status - it's the drafts with no number yet.
       if (tab === NEEDS_NUMBER_TAB) params.awaitingNumber = '1';
       else if (tab !== 'ALL') params.status = tab;
@@ -2798,7 +2859,7 @@ export default function PurchaseOrders() {
     setLoading(false);
   };
 
-  useEffect(() => { fetchData(); }, [tab, fromDate, toDate, refreshKey]);
+  useEffect(() => { fetchData(); }, [tab, fromDate, toDate, closure, refreshKey]);
 
   const openDetail = async (order) => {
     try {
@@ -2867,6 +2928,7 @@ export default function PurchaseOrders() {
     awaitingNumber: tab === NEEDS_NUMBER_TAB ? '1' : undefined,
     fromDate: fromDate || undefined,
     toDate: toDate || undefined,
+    closure,
   };
 
   return (
@@ -2947,7 +3009,12 @@ export default function PurchaseOrders() {
       <div className="flex flex-wrap gap-3 items-end">
         <div className="flex gap-1 p-1 bg-gray-100 rounded-lg flex-wrap">
           {tabs.map(t => (
-            <button key={t} onClick={() => setTab(t)}
+            <button key={t} onClick={() => {
+              setTab(t);
+              // The Completed tab only holds closed POs - switch the Show filter
+              // so it isn't empty under "Active".
+              if (CLOSED_PO_STATUSES.includes(t)) setClosure('closed');
+            }}
               className={`px-3 py-1.5 text-xs rounded-md transition-colors ${
                 tab === t ? 'bg-white text-navy-700 font-medium shadow-sm' : 'text-gray-500 hover:text-gray-700'
               }`}
@@ -2969,6 +3036,36 @@ export default function PurchaseOrders() {
           className="flex-1 min-w-[200px] px-3 py-1.5 border border-gray-300 rounded-md text-sm focus:outline-none focus:border-navy-400"
         />
         <DateRangeFilter fromDate={fromDate} toDate={toDate} onFromChange={setFromDate} onToChange={setToDate} />
+      </div>
+
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 rounded-lg border border-gray-200 bg-gray-50 px-3 py-2.5">
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="text-xs font-semibold text-navy-700">Show:</span>
+          <div className="flex gap-1 p-1 bg-white border border-gray-200 rounded-lg">
+            {[
+              ['open', 'Active (not closed)'],
+              ['closed', 'Closed'],
+              ['all', 'All'],
+            ].map(([key, label]) => (
+              <button
+                key={key}
+                type="button"
+                onClick={() => setClosure(key)}
+                className={`px-3 py-1.5 text-xs rounded-md transition-colors ${
+                  closure === key ? 'bg-navy-700 text-white font-medium' : 'text-gray-600 hover:text-gray-800'
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="text-xs font-medium text-gray-600">
+            Download {closure === 'open' ? 'active' : closure === 'closed' ? 'closed' : 'all'} POs{fromDate || toDate ? ' for these dates' : ''}:
+          </span>
+          <RegisterDownload endpoint="/purchase-orders/register-report" params={exportParams} />
+        </div>
       </div>
 
       {/* Grouped list */}

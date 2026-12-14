@@ -1,41 +1,91 @@
-import { useEffect } from 'react';
+import { useEffect, useId, useRef } from 'react';
 import { X } from 'lucide-react';
 
-export default function Modal({ isOpen, onClose, title, children, size = 'md' }) {
+// The one dialog box used across the ERP. Kept deliberately plain so non-
+// technical staff can read it at a glance:
+//   • a clear title (and optional one-line subtitle / icon) on a white header,
+//   • a big, labelled Close button - Esc and clicking outside also close it,
+//   • a body that scrolls on its own while the header stays put,
+//   • on a phone it fills the screen instead of floating as a small card.
+// Props are unchanged (isOpen, onClose, title, children, size) - `subtitle` and
+// `icon` are optional extras - so every existing dialog keeps working.
+// Open dialogs, newest last - Esc closes only the one on top when a dialog
+// opens another (e.g. a confirm over a form).
+const openStack = [];
+
+export default function Modal({ isOpen, onClose, title, subtitle, icon: Icon, children, size = 'md' }) {
+  const titleId = useId();
+  const panelRef = useRef(null);
+  // Latest onClose without re-running the effect on every parent render.
+  const closeRef = useRef(onClose);
+  closeRef.current = onClose;
+
   useEffect(() => {
-    if (isOpen) {
-      document.body.style.overflow = 'hidden';
-    } else {
-      document.body.style.overflow = '';
-    }
-    return () => { document.body.style.overflow = ''; };
+    if (!isOpen) return undefined;
+    const me = {};
+    openStack.push(me);
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    const onKey = (e) => {
+      if (e.key === 'Escape' && openStack[openStack.length - 1] === me) closeRef.current?.();
+    };
+    window.addEventListener('keydown', onKey);
+    // Move focus into the dialog so keyboard users land inside it - unless a
+    // field inside already asked for focus (autoFocus).
+    const t = setTimeout(() => {
+      if (panelRef.current && !panelRef.current.contains(document.activeElement)) panelRef.current.focus();
+    }, 0);
+    return () => {
+      const i = openStack.indexOf(me);
+      if (i !== -1) openStack.splice(i, 1);
+      document.body.style.overflow = openStack.length ? 'hidden' : prevOverflow;
+      window.removeEventListener('keydown', onKey);
+      clearTimeout(t);
+    };
   }, [isOpen]);
 
   if (!isOpen) return null;
 
   const sizeClasses = {
-    sm: 'max-w-md',
-    md: 'max-w-lg',
-    lg: 'max-w-2xl',
-    xl: 'max-w-4xl',
-    full: 'max-w-6xl',
+    sm: 'sm:max-w-md',
+    md: 'sm:max-w-lg',
+    lg: 'sm:max-w-2xl',
+    xl: 'sm:max-w-4xl',
+    full: 'sm:max-w-6xl',
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
-      <div className="fixed inset-0 bg-navy-900/55 backdrop-blur-[3px]" onClick={onClose} />
-      <div className={`relative bg-white rounded-2xl shadow-pop ring-1 ring-navy-100 w-full ${sizeClasses[size]} max-h-[90vh] flex flex-col animate-scale-in overflow-hidden`}>
-        <div className="flex items-center justify-between px-6 py-4 border-b border-navy-100 bg-gradient-to-b from-navy-50/60 to-white">
-          <h2 className="text-lg font-bold text-navy-800 tracking-tight">{title}</h2>
+    <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center sm:p-4">
+      <div className="fixed inset-0 bg-navy-900/50" onClick={onClose} aria-hidden="true" />
+      <div
+        ref={panelRef}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+        tabIndex={-1}
+        className={`relative bg-white w-full ${sizeClasses[size] || sizeClasses.md} max-h-[100dvh] sm:max-h-[92vh] rounded-t-2xl sm:rounded-2xl shadow-2xl flex flex-col animate-scale-in overflow-hidden focus:outline-none`}
+      >
+        <div className="flex items-start gap-3 px-5 sm:px-6 py-4 border-b border-gray-200 bg-white">
+          {Icon && (
+            <span className="mt-0.5 inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-navy-50 text-navy-700">
+              <Icon size={18} />
+            </span>
+          )}
+          <div className="min-w-0 flex-1">
+            <h2 id={titleId} className="text-lg sm:text-xl font-bold text-navy-900 leading-snug break-words">{title}</h2>
+            {subtitle && <p className="mt-0.5 text-sm text-gray-500">{subtitle}</p>}
+          </div>
           <button
+            type="button"
             onClick={onClose}
             aria-label="Close"
-            className="p-1.5 rounded-lg text-gray-400 hover:text-navy-700 hover:bg-navy-100/70 transition-colors"
+            title="Close (Esc)"
+            className="shrink-0 inline-flex items-center gap-1 rounded-lg border border-gray-200 px-2.5 py-1.5 text-sm font-medium text-gray-600 hover:bg-gray-100 hover:text-navy-800 focus:outline-none focus:ring-2 focus:ring-blue-500/30"
           >
-            <X size={18} />
+            <X size={16} /> <span className="hidden sm:inline">Close</span>
           </button>
         </div>
-        <div className="px-6 py-5 overflow-y-auto flex-1">
+        <div className="px-5 sm:px-6 py-5 overflow-y-auto flex-1 text-[15px] text-gray-800">
           {children}
         </div>
       </div>

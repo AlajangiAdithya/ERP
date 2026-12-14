@@ -251,4 +251,93 @@ async function buildMirRegister(prisma, { fromDate, toDate, applyDateFilter } = 
   };
 }
 
-module.exports = { buildStoreStatement, buildMirRegister, STOCK_SCOPES, shortNo, cleanUnit };
+// ─────────────────────────── PO register ───────────────────────────
+
+const PO_COLUMNS = [
+  { key: 'sl', header: 'SL NO', type: 'qty', flex: 0.42 },
+  { key: 'poNo', header: 'PO.NO', type: 'text', flex: 0.7, align: 'center' },
+  { key: 'poDate', header: 'PO DATE', type: 'date', flex: 0.85 },
+  { key: 'prNo', header: 'PR.NO', type: 'text', flex: 0.7, align: 'center' },
+  { key: 'supplier', header: 'SUPPLIER', type: 'text', flex: 1.6 },
+  { key: 'item', header: 'MATERIAL', type: 'text', flex: 2.6 },
+  { key: 'ordered', header: 'ORDERED QTY', type: 'qty', flex: 0.7 },
+  { key: 'received', header: 'RECEIVED QTY', type: 'qty', flex: 0.72 },
+  { key: 'pending', header: 'PENDING QTY', type: 'qty', flex: 0.7 },
+  { key: 'uom', header: 'UOM', type: 'text', flex: 0.55, align: 'center' },
+  { key: 'amount', header: 'PO VALUE (RS)', type: 'money', flex: 0.95 },
+  { key: 'status', header: 'STATUS', type: 'text', flex: 1, align: 'center' },
+  { key: 'closedOn', header: 'CLOSED ON', type: 'date', flex: 0.85 },
+];
+
+const CLOSED_PO = ['COMPLETED', 'CLOSED'];
+const PO_SCOPE_LABEL = {
+  open: 'ACTIVE PURCHASE ORDERS (NOT CLOSED)',
+  closed: 'CLOSED PURCHASE ORDERS',
+  all: 'ALL PURCHASE ORDERS (ACTIVE & CLOSED)',
+};
+const round3 = (n) => Math.round((Number(n) || 0) * 1000) / 1000;
+
+// Status as the register reads it: closed POs say so plainly; an open PO whose
+// every line has come in is flagged as ready for Purchase to close.
+const poStatusText = (po) => {
+  if (po.status === 'COMPLETED') return 'CLOSED (COMPLETED)';
+  if (po.status === 'CLOSED') return po.forceClosed ? 'CLOSED (FORCE CLOSED)' : 'CLOSED';
+  const items = po.items || [];
+  if (items.length && items.every((it) => (it.receivedQty || 0) >= (it.quantity || 0) - 1e-9)) return 'ALL RECEIVED - TO CLOSE';
+  return pretty(po.status);
+};
+
+// where: the PO list clause (role visibility + filters) from purchaseOrder.routes.
+async function buildPoRegister(prisma, { where, closure, fromDate, toDate } = {}) {
+  const scope = PO_SCOPE_LABEL[closure] ? closure : 'all';
+  const orders = await prisma.purchaseOrder.findMany({
+    where,
+    orderBy: { createdAt: 'asc' },
+    take: REPORT_ROW_CAP,
+    select: {
+      orderNumber: true, createdAt: true, supplierName: true, totalAmount: true, status: true,
+      closedAt: true, forceClosed: true, isUnion: true,
+      purchaseRequest: { select: { requestNumber: true } },
+      sourceRequests: { select: { purchaseRequest: { select: { requestNumber: true } } } },
+      items: { orderBy: { id: 'asc' }, select: { productName: true, productUnit: true, quantity: true, receivedQty: true } },
+    },
+  });
+  const rows = orders.map((po, i) => {
+    const prs = po.isUnion
+      ? (po.sourceRequests || []).map((x) => x.purchaseRequest?.requestNumber)
+      : [po.purchaseRequest?.requestNumber];
+    const items = po.items.length ? po.items : [{ productName: DASH, productUnit: DASH, quantity: null, receivedQty: null }];
+    return {
+      sl: i + 1,
+      poNo: po.orderNumber ? shortNo(po.orderNumber) : 'NOT ISSUED',
+      poDate: po.createdAt,
+      prNo: [...new Set(prs.filter(Boolean).map(shortNo))].join(', ') || DASH,
+      supplier: po.supplierName || DASH,
+      item: items.map((it) => it.productName || DASH),
+      ordered: items.map((it) => (it.quantity == null ? DASH : round3(it.quantity))),
+      received: items.map((it) => (it.quantity == null ? DASH : round3(it.receivedQty))),
+      pending: items.map((it) => (it.quantity == null ? DASH : round3(Math.max(0, (it.quantity || 0) - (it.receivedQty || 0))))),
+      uom: items.map((it) => it.productUnit || DASH),
+      amount: Math.round((po.totalAmount || 0) * 100) / 100,
+      status: poStatusText(po),
+      closedOn: CLOSED_PO.includes(po.status) ? (po.closedAt || DASH) : DASH,
+    };
+  });
+
+  const period = fromDate || toDate
+    ? ` (${fromDate ? fmtDay(fromDate) : 'START'} TO ${toDate ? fmtDay(toDate) : fmtDay(new Date())})`
+    : '';
+  const fileScope = { open: 'Active', closed: 'Closed', all: 'All' }[scope];
+  return {
+    company: COMPANY,
+    title: `${PO_SCOPE_LABEL[scope]}${period}`,
+    dateLine: `Date: ${fmtDay(new Date())}`,
+    columns: PO_COLUMNS,
+    rows,
+    signatures: ['Prepared By (Purchase)', 'Approved By'],
+    fileBase: `PO-Register-${fileScope}-${fmtDay(new Date())}`,
+    truncated: orders.length >= REPORT_ROW_CAP,
+  };
+}
+
+module.exports = { buildStoreStatement, buildMirRegister, buildPoRegister, STOCK_SCOPES, shortNo, cleanUnit };

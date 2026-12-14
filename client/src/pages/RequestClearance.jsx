@@ -494,7 +494,7 @@ export default function RequestClearance() {
                               <td className="px-3 py-2 text-gray-600">{rem} {it.product?.unit}</td>
                               <td className="px-3 py-2">
                                 <Input
-                                  type="number" min={0} max={rem} className="w-24 text-center"
+                                  type="number" min={0} step="any" max={rem} className="w-24 text-center"
                                   value={pick[it.id] ?? ''}
                                   placeholder="0"
                                   onChange={(e) => setPick((m) => ({ ...m, [it.id]: e.target.value }))}
@@ -648,7 +648,7 @@ export default function RequestClearance() {
                             <Badge color="amber">waiting on stock</Badge>
                           ) : (
                             <Input
-                              type="number" min={0} max={canSend} className="w-24 text-center"
+                              type="number" min={0} step="any" max={canSend} className="w-24 text-center"
                               value={sendLines[it.id] ?? ''}
                               onChange={(e) => setSendLines((m) => ({ ...m, [it.id]: e.target.value }))}
                             />

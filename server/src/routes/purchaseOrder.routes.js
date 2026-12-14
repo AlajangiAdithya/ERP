@@ -1,5 +1,6 @@
 const express = require('express');
 const { findActiveTwin } = require('../utils/productResolve');
+const { buildPoRegister } = require('../utils/registerReports');
 const path = require('path');
 const fs = require('fs');
 const { z } = require('zod');
@@ -186,7 +187,11 @@ const QC_STATUSES = ['GOODS_ARRIVED', 'QC_PENDING'];
 // Visibility + filter clause for the PO list. Shared by the paged list endpoint
 // and the Excel export so an export can never widen what a role is allowed to
 // see, and can never disagree with the list the user is looking at.
-function buildPoListWhere(user, { status, fromDate, toDate, awaitingNumber }) {
+// A PO is closed once Purchase closes it: COMPLETED (everything received and
+// paid) or CLOSED (force-closed with a balance written off).
+const CLOSED_PO_STATUSES = ['COMPLETED', 'CLOSED'];
+
+function buildPoListWhere(user, { status, fromDate, toDate, awaitingNumber, closure }) {
   const where = {};
   applyDateFilter(where, { fromDate, toDate });
 
@@ -223,16 +228,21 @@ function buildPoListWhere(user, { status, fromDate, toDate, awaitingNumber }) {
     }
   }
 
+  // Active / Closed / All filter on the Purchase Orders screen. ANDed so it can
+  // only narrow the role's own status scope, never widen it.
+  if (closure === 'open') where.AND = [...(where.AND || []), { status: { notIn: CLOSED_PO_STATUSES } }];
+  if (closure === 'closed') where.AND = [...(where.AND || []), { status: { in: CLOSED_PO_STATUSES } }];
+
   return where;
 }
 
 // GET /api/purchase-orders - role-filtered list
 router.get('/', authenticate, authorize(...CHAIN_ROLES), async (req, res) => {
   try {
-    const { status, page, limit, fromDate, toDate, awaitingNumber } = req.query;
+    const { status, page, limit, fromDate, toDate, awaitingNumber, closure } = req.query;
     const { skip, take } = paginate(page, limit);
 
-    const where = buildPoListWhere(req.user, { status, fromDate, toDate, awaitingNumber });
+    const where = buildPoListWhere(req.user, { status, fromDate, toDate, awaitingNumber, closure });
 
     const [orders, total] = await Promise.all([
       prisma.purchaseOrder.findMany({
@@ -294,6 +304,21 @@ const sourcePrsOf = (order) => {
   return list.filter(Boolean);
 };
 
+// GET /api/purchase-orders/register-report?closure=open|closed|all&status&fromDate&toDate
+// The PO register as data for the locked PDF (same filters and visibility as the
+// list): one row per PO, one line per material inside it. Above `GET /:id`.
+router.get('/register-report', authenticate, authorize(...CHAIN_ROLES), async (req, res) => {
+  try {
+    const { status, fromDate, toDate, awaitingNumber, closure } = req.query;
+    const where = buildPoListWhere(req.user, { status, fromDate, toDate, awaitingNumber, closure });
+    const report = await buildPoRegister(prisma, { where, closure, fromDate, toDate });
+    res.json(report);
+  } catch (error) {
+    console.error('PO register report error:', error);
+    res.status(500).json({ error: 'Could not build the PO register' });
+  }
+});
+
 // GET /api/purchase-orders/export - the current PO list as a formatted .xlsx.
 // Same `status` / `fromDate` / `toDate` filters and the same visibility clause as
 // the list endpoint, unpaged. Two sheets: one row per order, and one row per
@@ -301,8 +326,8 @@ const sourcePrsOf = (order) => {
 // Must stay ABOVE `GET /:id` or that route swallows "export".
 router.get('/export', authenticate, authorize(...CHAIN_ROLES), async (req, res) => {
   try {
-    const { status, fromDate, toDate, awaitingNumber } = req.query;
-    const where = buildPoListWhere(req.user, { status, fromDate, toDate, awaitingNumber });
+    const { status, fromDate, toDate, awaitingNumber, closure } = req.query;
+    const where = buildPoListWhere(req.user, { status, fromDate, toDate, awaitingNumber, closure });
 
     const [total, orders] = await Promise.all([
       prisma.purchaseOrder.count({ where }),
@@ -2101,7 +2126,7 @@ const poCountSchema = z
   .union([z.string(), z.number()])
   .transform((v) => normalisePoCount(v))
   .refine((v) => v !== null, {
-    message: `PO number must be digits only (1-${PO_COUNT_MAX_DIGITS} digits) and not all zeros`,
+    message: `PO number must be digits (1-${PO_COUNT_MAX_DIGITS}, not all zeros), optionally followed by one letter - e.g. 270 or 270A`,
   });
 
 const assignNumberSchema = z.object({
@@ -2112,18 +2137,20 @@ const assignNumberSchema = z.object({
 // Another order in the same FY whose count is the same number, even if written
 // with different leading zeros ("045" vs "45") - those would read as duplicates
 // in the register, so they are refused like an exact clash.
+// The optional letter counts: 270 and 270A are different POs, 045A and 45A clash.
 const stripZeros = (s) => String(s).replace(/^0+/, '');
+const countKey = (s) => {
+  const m = /^(\d+)([A-Z]?)$/.exec(String(s || '').toUpperCase());
+  return m ? `${stripZeros(m[1])}${m[2]}` : null;
+};
 const findPoNumberClash = async (fy, count, excludeId) => {
   const prefix = `RAPS/PO/${fy}/`;
   const rows = await prisma.purchaseOrder.findMany({
     where: { orderNumber: { startsWith: prefix }, ...(excludeId ? { id: { not: excludeId } } : {}) },
     select: { id: true, orderNumber: true, customName: true, supplierName: true },
   });
-  const want = stripZeros(count);
-  return rows.find((r) => {
-    const tail = r.orderNumber.slice(prefix.length);
-    return /^\d+$/.test(tail) && stripZeros(tail) === want;
-  }) || null;
+  const want = countKey(count);
+  return rows.find((r) => countKey(r.orderNumber.slice(prefix.length)) === want) || null;
 };
 
 router.patch('/:id/assign-number', authenticate, authorizePoNumberAssign, async (req, res) => {
@@ -2260,14 +2287,15 @@ const renumberSchema = z.object({
 
 const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
-// Matches the PO number only where it isn't followed by another digit, so
-// renaming "RAPS/PO/26-27/10" never chews into "RAPS/PO/26-27/101".
-const poNumberOccurrenceRe = (poNumber) => new RegExp(`${escapeRe(poNumber)}(?!\\d)`, 'g');
+// Matches the PO number only where it isn't followed by another digit or letter,
+// so renaming "RAPS/PO/26-27/10" never chews into ".../101", nor ".../270" into
+// ".../270A" (a different PO - the letter suffix is part of the number).
+const poNumberOccurrenceRe = (poNumber) => new RegExp(`${escapeRe(poNumber)}(?![0-9A-Za-z])`, 'g');
 
 // True when `batch` is a batch number derived from `poNumber` (e.g. "<po>-B1")
 // or the bare number itself - and not a longer, unrelated PO's batch.
 const isDerivedBatch = (batch, poNumber) =>
-  !!batch && new RegExp(`^${escapeRe(poNumber)}(?!\\d)`).test(String(batch).trim());
+  !!batch && new RegExp(`^${escapeRe(poNumber)}(?![0-9A-Za-z])`).test(String(batch).trim());
 
 router.patch('/:id/order-number', authenticate, authorizePoNumberEdit, async (req, res) => {
   try {
