@@ -1,7 +1,7 @@
 import { useState, useEffect } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
-  Plus, Package, Download, Pencil, AlertTriangle, Trash2,
+  Plus, Package, Pencil, AlertTriangle, Trash2,
 } from 'lucide-react';
 import api from '../api/axios';
 import { useAuth } from '../context/AuthContext';
@@ -21,6 +21,7 @@ import MaterialCategoryReference from '../components/shared/MaterialCategoryRefe
 import SearchBar from '../components/shared/SearchBar';
 import Pagination from '../components/shared/Pagination';
 import PageHero from '../components/shared/PageHero';
+import RegisterDownload from '../components/shared/RegisterDownload';
 
 export default function Products() {
   const navigate = useNavigate();
@@ -60,7 +61,10 @@ export default function Products() {
   // they themselves added to master data.
   const canEditDetails = canEditAnyProductDetails(user);
   const isStoreTempEditor = user?.role === 'STORE_MANAGER' && canEditProductDetails(user, null);
-  const [downloading, setDownloading] = useState(false);
+  // "In stock only" tick box - on by default, out-of-stock materials hidden.
+  const [inStockOnly, setInStockOnly] = useState(true);
+  // Which list the PDF / Excel download holds.
+  const [reportScope, setReportScope] = useState('in');
 
   // Inline product-detail edit (master owners + Stores during the rollout window).
   const blankEditForm = { materialCode: '', name: '', category: '', unit: 'pcs', description: '', shelfLife: '', storageTemp: '' };
@@ -108,79 +112,6 @@ export default function Products() {
     }
   };
 
-  // Fetch every product (paginating internally) and emit a CSV stock statement.
-  // CSV is opened natively by Excel - no extra dependency needed.
-  const downloadStockStatement = async () => {
-    if (downloading) return;
-    setDownloading(true);
-    try {
-      const all = [];
-      let p = 1;
-      const PAGE = 500;
-      // Loop pages until the server returns fewer rows than the page size
-      while (true) {
-        const { data } = await api.get('/products', {
-          params: { page: p, limit: PAGE, search: search || undefined, category: catFilter || undefined, includeUnitStock: 'true' },
-        });
-        const batch = data.products || [];
-        all.push(...batch);
-        if (batch.length < PAGE || all.length >= (data.total || 0)) break;
-        p += 1;
-      }
-
-      const esc = (v) => {
-        if (v == null) return '';
-        const s = String(v);
-        return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
-      };
-      const statusOf = (row) => {
-        if (Number(row.currentStock) === 0) return 'Out of Stock';
-        if (row.minStockLevel > 0 && row.currentStock <= row.minStockLevel) return 'Low Stock';
-        return 'Available';
-      };
-      const ownedBy = (row) => {
-        const units = Array.isArray(row.unitStocks) ? row.unitStocks.filter(u => u.quantity > 0) : [];
-        const depts = Array.isArray(row.deptStocks) ? row.deptStocks.filter(d => d.quantity > 0) : [];
-        return [
-          ...units.map(us => `${us.unit?.name || us.unit?.code || 'Unit'}:${us.quantity}`),
-          ...depts.map(d => `${d.dept} (dept):${d.quantity}`),
-        ].join(' | ');
-      };
-      const header = [
-        'Material Code', 'Name', 'Category', 'UOM',
-        'Current Stock', 'Min Stock Level',
-        'Deficit (Min - Current)', 'Status', 'Owned By (Unit/Dept:Qty)',
-        'Description',
-      ];
-      const rows = all.map(p => [
-        p.materialCode || p.sku || '', p.name, p.category || '', p.unit || '',
-        p.currentStock ?? 0,
-        p.minStockLevel ?? 0,
-        Math.max(0, (p.minStockLevel || 0) - (p.currentStock || 0)),
-        statusOf(p),
-        ownedBy(p),
-        p.description || '',
-      ]);
-      const csv = [header, ...rows].map(r => r.map(esc).join(',')).join('\r\n');
-      // BOM so Excel auto-detects UTF-8 (important for ₹ and accented characters)
-      const blob = new Blob(['\ufeff' + csv], { type: 'text/csv;charset=utf-8;' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      const stamp = new Date().toISOString().slice(0, 10);
-      a.download = `stock-statement-${stamp}.csv`;
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      setTimeout(() => URL.revokeObjectURL(url), 1000);
-    } catch (err) {
-      console.error('Stock statement download failed:', err);
-      alert(err?.response?.data?.error || 'Failed to download stock statement');
-    } finally {
-      setDownloading(false);
-    }
-  };
-
   // New products are entered as a list - Stores usually adds several items at
   // once, so the modal starts with one blank row and grows via "Add More Items".
   const blankItem = () => ({
@@ -197,7 +128,10 @@ export default function Products() {
 
   const fetchProducts = () => {
     setLoading(true);
-    const params = { page, limit: 100, search: search || undefined, category: catFilter || undefined, sort, includeUnitStock: 'true', includeMir: 'true' };
+    const params = {
+      page, limit: 100, search: search || undefined, category: catFilter || undefined, sort,
+      stock: inStockOnly ? 'in' : undefined, includeUnitStock: 'true', includeMir: 'true',
+    };
     api.get('/products', { params })
       .then(({ data }) => {
         setProducts(data.products);
@@ -207,7 +141,7 @@ export default function Products() {
       .finally(() => setLoading(false));
   };
 
-  useEffect(() => { fetchProducts(); }, [page, search, catFilter, sort]);
+  useEffect(() => { fetchProducts(); }, [page, search, catFilter, sort, inStockOnly]);
   useEffect(() => {
     api.get('/products/categories').then(({ data }) => setCategories(data));
   }, []);
@@ -363,11 +297,6 @@ export default function Products() {
         icon={Package}
         actions={
           <>
-            {tab === 'raps' && (
-              <Button variant="secondary" onClick={downloadStockStatement} disabled={downloading}>
-                <Download size={16} /> {downloading ? 'Preparing…' : 'Download Stock Statement'}
-              </Button>
-            )}
             {canEdit && tab === 'raps' && (
               <Button onClick={openAddModal}>
                 <Plus size={16} /> Add Product
@@ -429,6 +358,35 @@ export default function Products() {
               <option value="category">Sort: Category</option>
               <option value="id">Sort: Material Code</option>
             </Select>
+          </div>
+
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 mb-4 rounded-lg border border-gray-200 bg-gray-50 px-3 py-2.5">
+            <label className="inline-flex items-center gap-2 text-sm font-medium text-navy-800 cursor-pointer">
+              <input
+                type="checkbox"
+                className="h-4 w-4 accent-navy-700"
+                checked={inStockOnly}
+                onChange={(e) => {
+                  setInStockOnly(e.target.checked);
+                  setReportScope(e.target.checked ? 'in' : 'all');
+                  setPage(1);
+                }}
+              />
+              Show only materials in stock
+              <span className="text-xs font-normal text-gray-500">(untick to see out-of-stock too)</span>
+            </label>
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-xs font-medium text-gray-600">Download list:</span>
+              <Select value={reportScope} onChange={(e) => setReportScope(e.target.value)} className="w-52">
+                <option value="in">Items in stock</option>
+                <option value="out">Items out of stock</option>
+                <option value="all">All items (in + out of stock)</option>
+              </Select>
+              <RegisterDownload
+                endpoint="/products/store-statement"
+                params={{ scope: reportScope, search, category: catFilter }}
+              />
+            </div>
           </div>
 
           {loading ? (

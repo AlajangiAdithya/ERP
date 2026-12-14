@@ -9,6 +9,7 @@ const {
 const { auditLog } = require('../middleware/audit');
 const { msdsUpload, prSpecsUpload, publicUrlFor } = require('../middleware/upload');
 const { findActiveTwin, normalizeProductName } = require('../utils/productResolve');
+const { buildStoreStatement, sendReport } = require('../utils/registerReports');
 
 // Names are compared ignoring case / spaces / punctuation, so "Araldite AV 138M"
 // and "ARALDITE AV 138 M" can no longer become two materials with two codes.
@@ -133,7 +134,7 @@ const PRODUCT_FIELD_LABELS = {
 // RAPS products list excludes FIM-only items - those belong on the FIM Status tab.
 // A product is "FIM-only" when every batch it has is isFim=true. Products with no
 // batches yet (newly created, never inwarded) stay visible so Stores can manage them.
-function buildProductListWhere({ search, category, masterData }) {
+function buildProductListWhere({ search, category, masterData, stock }) {
   // Customer property (FIM) is not a catalogue material - see
   // Product.isCustomerProperty. The batch-shaped condition below predates the
   // flag and is kept alongside it so any row the backfill could not classify
@@ -164,12 +165,15 @@ function buildProductListWhere({ search, category, masterData }) {
   // Master Data screen filter: only products whose master data hasn't been
   // added/completed yet (the ones that block Stores inward until enriched).
   if (masterData === 'pending') where.masterDataComplete = false;
+  // Stock Details "In stock only" tick box (on by default) / out-of-stock view.
+  if (stock === 'in') where.currentStock = { gt: 0 };
+  if (stock === 'out') where.currentStock = { lte: 0 };
   return where;
 }
 
 router.get('/', authenticate, async (req, res) => {
   try {
-    const { search, category, page, limit, includeUnitStock, includeMir, includeStockSummary, sort, masterData } = req.query;
+    const { search, category, page, limit, includeUnitStock, includeMir, includeStockSummary, sort, masterData, stock } = req.query;
 
     // Sort presets - default to alphabetical by name, which is what Stores asked for.
     // `recent` (newest first) drives the Master Data "needs master data" view so
@@ -182,7 +186,7 @@ router.get('/', authenticate, async (req, res) => {
     };
     const orderBy = sortPresets[sort] || sortPresets.name;
 
-    const where = buildProductListWhere({ search, category, masterData });
+    const where = buildProductListWhere({ search, category, masterData, stock });
 
     const wantUnitStock = includeUnitStock === 'true' || includeUnitStock === '1';
     const wantMir = includeMir === 'true' || includeMir === '1';
@@ -382,6 +386,23 @@ router.get('/categories', authenticate, async (req, res) => {
   } catch (error) {
     console.error('Get categories error:', error);
     res.status(500).json({ error: 'Internal server error' });
+  }
+});
+
+// GET /api/products/store-statement?scope=in|out|all&format=json|xlsx
+// "Material in Store" register - one row per lot still in stock (MIR / PR / PO /
+// batch / test report / DOM / DOE / unit), plus out-of-stock materials when the
+// scope asks for them. JSON feeds the locked PDF; xlsx is the print-ready sheet.
+// Same search / category filter as the Stock Details list. Above `GET /:id`.
+router.get('/store-statement', authenticate, async (req, res) => {
+  try {
+    const { scope, search, category, format } = req.query;
+    const baseWhere = buildProductListWhere({ search, category });
+    const report = await buildStoreStatement(prisma, { scope, baseWhere });
+    await sendReport(res, report, format);
+  } catch (error) {
+    console.error('Store statement error:', error);
+    if (!res.headersSent) res.status(500).json({ error: 'Could not build the stock statement' });
   }
 });
 

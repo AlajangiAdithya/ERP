@@ -15,6 +15,8 @@ import Input, { Select, Textarea } from '../components/ui/Input';
 import Modal from '../components/ui/Modal';
 import Badge from '../components/ui/Badge';
 import PageHero from '../components/shared/PageHero';
+import DateRangeFilter from '../components/shared/DateRangeFilter';
+import RegisterDownload from '../components/shared/RegisterDownload';
 import FimStatusRegister from '../components/fim/FimStatusRegister';
 import { formatDate, formatDateTime } from '../utils/formatters';
 import { UOM_OPTIONS } from '../utils/units';
@@ -362,14 +364,20 @@ function MaterialInwardRegister() {
   const [replaceFor, setReplaceFor] = useState(null);  // failed row -> record replacement inward
   const [busyId, setBusyId] = useState(null);
 
+  // Inward-date range - filters the register and decides what the PDF / Excel
+  // download holds.
+  const [fromDate, setFromDate] = useState('');
+  const [toDate, setToDate] = useState('');
+
   const load = () => {
     setLoading(true);
-    api.get('/material-inward', { params: { limit: 1000 } })
+    api.get('/material-inward', { params: { limit: 1000, fromDate: fromDate || undefined, toDate: toDate || undefined } })
       .then(({ data }) => setRows(data.rows || []))
       .catch(() => setRows([]))
       .finally(() => setLoading(false));
   };
-  useEffect(load, []);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  useEffect(load, [fromDate, toDate]);
 
   const counts = useMemo(() => {
     const c = { ALL: rows.length };
@@ -453,6 +461,16 @@ function MaterialInwardRegister() {
               <Plus size={16} className="mr-1.5" /> New Inward
             </Button>
           )}
+        </div>
+
+        <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-3 rounded-lg border border-gray-200 bg-gray-50 px-3 py-2.5">
+          <DateRangeFilter fromDate={fromDate} toDate={toDate} onFromChange={setFromDate} onToChange={setToDate} />
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-xs font-medium text-gray-600">
+              Download register {fromDate || toDate ? 'for these dates' : '(all dates)'}:
+            </span>
+            <RegisterDownload endpoint="/material-inward/register-report" params={{ fromDate, toDate }} />
+          </div>
         </div>
 
         <div className="flex flex-wrap gap-2">

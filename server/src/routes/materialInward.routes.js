@@ -10,6 +10,7 @@ const { qcDocsUpload, publicUrlFor } = require('../middleware/upload');
 const { validateReason } = require('../utils/reasonValidation');
 const { syncPRStatusAfterChange } = require('../utils/prClosure');
 const { resolveLineProduct, findActiveTwin } = require('../utils/productResolve');
+const { buildMirRegister, sendReport } = require('../utils/registerReports');
 
 const router = express.Router();
 
@@ -744,6 +745,20 @@ router.get('/qc-stats', authenticate, authorize(...QC_STATS_ROLES), async (_req,
 // ── GET /api/material-inward ──────────────────────────────────────────
 // The register. Rows are enriched with resolved user / unit / product names
 // and the MIV number(s) that later drew this lot (matched on product + batch).
+// GET /api/material-inward/register-report?fromDate&toDate&format=json|xlsx
+// The MIR register for a date range (by inward date), as the locked PDF's data
+// or a print-ready .xlsx with page numbers and a signature block.
+router.get('/register-report', authenticate, authorize(...VIEW_ROLES), async (req, res) => {
+  try {
+    const { fromDate, toDate, format } = req.query;
+    const report = await buildMirRegister(prisma, { fromDate, toDate, applyDateFilter });
+    await sendReport(res, report, format);
+  } catch (err) {
+    console.error('MIR register report error:', err);
+    if (!res.headersSent) res.status(500).json({ error: 'Could not build the inward register' });
+  }
+});
+
 router.get('/', authenticate, authorize(...VIEW_ROLES), async (req, res) => {
   try {
     const { status, fromDate, toDate, page, limit } = req.query;
