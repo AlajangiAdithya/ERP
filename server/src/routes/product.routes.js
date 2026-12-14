@@ -9,7 +9,7 @@ const {
 const { auditLog } = require('../middleware/audit');
 const { msdsUpload, prSpecsUpload, publicUrlFor } = require('../middleware/upload');
 const { findActiveTwin, normalizeProductName } = require('../utils/productResolve');
-const { buildStoreStatement, sendReport } = require('../utils/registerReports');
+const { buildStoreStatement } = require('../utils/registerReports');
 
 // Names are compared ignoring case / spaces / punctuation, so "Araldite AV 138M"
 // and "ARALDITE AV 138 M" can no longer become two materials with two codes.
@@ -389,20 +389,20 @@ router.get('/categories', authenticate, async (req, res) => {
   }
 });
 
-// GET /api/products/store-statement?scope=in|out|all&format=json|xlsx
+// GET /api/products/store-statement?scope=in|out|all
 // "Material in Store" register - one row per lot still in stock (MIR / PR / PO /
 // batch / test report / DOM / DOE / unit), plus out-of-stock materials when the
-// scope asks for them. JSON feeds the locked PDF; xlsx is the print-ready sheet.
+// scope asks for them. The client draws it into the locked PDF.
 // Same search / category filter as the Stock Details list. Above `GET /:id`.
 router.get('/store-statement', authenticate, async (req, res) => {
   try {
-    const { scope, search, category, format } = req.query;
+    const { scope, search, category } = req.query;
     const baseWhere = buildProductListWhere({ search, category });
     const report = await buildStoreStatement(prisma, { scope, baseWhere });
-    await sendReport(res, report, format);
+    res.json(report);
   } catch (error) {
     console.error('Store statement error:', error);
-    if (!res.headersSent) res.status(500).json({ error: 'Could not build the stock statement' });
+    res.status(500).json({ error: 'Could not build the stock statement' });
   }
 });
 
