@@ -962,11 +962,12 @@ function CreateGatePassModal({ defaultKind = 'LOCAL_JOB', initialData = null, ed
             </div>
 
             <div className="border border-gray-200 rounded-md overflow-x-auto">
-              <table className="w-full text-sm" style={{ minWidth: isOutside ? 1340 : 1240 }}>
+              <table className="w-full text-sm" style={{ minWidth: isOutside ? 1480 : 1240 }}>
                 <colgroup>
                   <col style={{ width: '36px' }} />
                   {isOutside && <col style={{ width: '100px' }} />}
                   <col style={{ width: isOutside ? '260px' : '200px' }} />
+                  {isOutside && <col style={{ width: '140px' }} />}
                   <col style={{ width: '80px' }} />
                   <col style={{ width: '80px' }} />
                   <col style={{ width: '200px' }} />
@@ -982,6 +983,7 @@ function CreateGatePassModal({ defaultKind = 'LOCAL_JOB', initialData = null, ed
                     <th className="px-3 py-2.5 text-center font-medium">#</th>
                     {isOutside && <th className="px-3 py-2.5 font-medium">Source</th>}
                     <th className="px-3 py-2.5 font-medium">Name of component</th>
+                    {isOutside && <th className="px-3 py-2.5 font-medium">Customer GP</th>}
                     <th className="px-3 py-2.5 text-center font-medium">Qty</th>
                     <th className="px-3 py-2.5 text-center font-medium">UOM</th>
                     <th className="px-3 py-2.5 font-medium">Work Order</th>
@@ -1038,6 +1040,22 @@ function CreateGatePassModal({ defaultKind = 'LOCAL_JOB', initialData = null, ed
                             value={it.description} onChange={e => updateItem(idx, 'description', e.target.value)} />
                         )}
                       </td>
+                      {isOutside && (
+                        <td className="px-2 py-2">
+                          {fim ? (
+                            <div className="pt-1 leading-tight">
+                              <div className="font-mono text-xs font-semibold text-navy-800">
+                                {fim.sourceInwardGatePass?.customerGatePassNo || '-'}
+                              </div>
+                              {fim.sourceInwardGatePass?.customerGatePassDate && (
+                                <div className="text-[10px] text-gray-500">{formatDate(fim.sourceInwardGatePass.customerGatePassDate)}</div>
+                              )}
+                            </div>
+                          ) : (
+                            <span className="block pt-1.5 text-xs text-gray-400">-</span>
+                          )}
+                        </td>
+                      )}
                       <td className="px-2 py-2">
                         {isFimRow ? (
                           <span className="block text-right pt-1.5 font-medium">{fim ? it.quantity : '-'}</span>
